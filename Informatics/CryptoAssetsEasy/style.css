@@ -82,9 +82,52 @@ canvas {
 
 footer { color: var(--muted); font-size: 12px; padding-top: 40px; padding-bottom: 40px; }
 footer a { color: var(--muted); }
-footer details { margin: 16px 0; }
-footer summary { cursor: pointer; }
-footer ul { padding-left: 20px; }
 .copyright { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 20px; text-align: center; }
 
 #status.hub { border-color: #c49bff; }
+
+/* 結果の「確認してみよう」行：左右に若葉マーク、文字はリンク */
+#status .check { margin-top: 12px; text-align: left; }
+#status.sorry .check { text-align: center; }
+.check-link {
+  display: inline-flex; align-items: center; gap: 8px; background: none; padding: 4px 2px;
+  font-weight: 700; font-size: 15px; color: var(--accent); text-align: left; cursor: pointer;
+}
+.check-text { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 2px; }
+.check-link:hover .check-text, .check-link:focus-visible .check-text { color: #ffd36b; }
+.check-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 8px; }
+.leaf {
+  flex: none; display: inline-block; background: #fff; border-radius: 5px; padding: 3px 4px 2px;
+  box-shadow: 0 0 0 0 rgba(0, 160, 64, .6); animation: leaf-pulse 1.8s ease-out infinite; line-height: 0;
+  transition: transform .15s;
+}
+.check-link:hover .leaf { transform: scale(1.12); }
+.leaf-tip {
+  flex: none; background: var(--accent); color: #1a1a1a; font-size: 11px; font-weight: 700; line-height: 1;
+  padding: 4px 6px; border-radius: 6px; white-space: nowrap;
+}
+@keyframes leaf-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(0, 160, 64, .6); }
+  70% { box-shadow: 0 0 0 7px rgba(0, 160, 64, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(0, 160, 64, 0); }
+}
+@media (prefers-reduced-motion: reduce) { .leaf { animation: none; } }
+
+/* ポップアップ */
+.overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); display: grid; place-items: center; padding: 20px; z-index: 10; }
+.overlay[hidden] { display: none; }
+.modal {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px 24px;
+  max-width: 520px; width: 100%; max-height: 90vh; overflow: auto;
+}
+.modal h2 { margin: 0 0 12px; font-size: 19px; }
+.modal h3 { margin: 18px 0 6px; font-size: 15px; color: var(--muted); }
+.modal ol { padding-left: 20px; margin: 0; }
+.modal li { margin-bottom: 6px; }
+.guide-links { list-style: none; padding: 0; margin: 0; }
+.guide-links a { color: var(--accent); word-break: break-all; }
+.guide-more { margin: 16px 0; font-weight: 700; }
+.modal ul { padding-left: 20px; }
+.modal a { color: var(--accent); }
+.modal p { color: var(--muted); font-size: 14px; }
+#hops .ratio { color: var(--ok); font-weight: 700; margin: 0 4px; }

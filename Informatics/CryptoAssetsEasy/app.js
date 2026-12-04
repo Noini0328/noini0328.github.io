@@ -4,35 +4,46 @@
  *  俺の暗号資産、どこ行った？
  *
  *  入力したトランザクションを STEP 1 として資金の流れを追う。
- *  画面上は「3ステップ」とうたっているが、内部では MAX_STEPS まで追う。
+ *  画面上は「数ステップ」とうたっているが、内部では MAX_STEPS まで追う。
  *
  *  ルール
- *   - 受け取った額の FOLLOW_RATIO（8割）以上がまとめて移った先を次の行き先とする
- *     （EVM系はスワップ後の別トークンでの送金も、ドル換算で同じお金として数える）
- *   - 主な暗号資産交換業者のアドレスに着いたら完了 → status: 'exchange'
- *   - 大量の資金が流れ込むアドレスに着いたら完了 → status: 'hub'
- *   - お金が動いていなければ完了 → status: 'rest'
- *   - それ以外（分散・ステップ超過など）→ status: 'unknown'
+ *   - 受け取った額の FOLLOW_RATIO（6割）以上がまとめて移った先を次の行き先とする
+ *     （Ethereum はスワップ後の別トークンでの送金も、ドル換算で同じお金として数える）
+ *   - 名前の分かるアドレスに着いたら完了 → status: 'labeled'
+ *       Ethereum: Blockscout のラベル / Bitcoin: KNOWN_BTC（既知アドレス一覧）
+ *   - 沢山の資産が集まるアドレスに着いたら完了 → status: 'hub'
+ *   - それ以外（止まっている・分散・ステップ超過など）→ status: 'unknown'
  * ========================================================= */
 
-const MAX_STEPS = 5;               // 内部的な最大ステップ数
-const FOLLOW_RATIO = 0.8;          // この割合以上が移った先を追う
+const MAX_STEPS = 8;               // 内部的な最大ステップ数
+const STEP_DELAY_MS = 1200;        // ステップごとに少し待つ（APIに優しく）
+const FOLLOW_RATIO = 0.6;          // この割合以上が移った先を追う
+const MERGE_MIN_RATIO = 0.05;      // 追っている額のこの割合以上が他から合流していたら図に出す
 const REST_RATIO = 0.2;            // 出ていった額がこれ未満なら「止まっている」
-const CONSOLIDATION_INPUTS = 20;   // 入力がこれ以上の取引＝入金集約（UTXO系）
-const HUB_USD = 1_000_000;         // 直近の入金合計がこれ以上（ドル）なら「大量の資金が集まる場所」
-const HUB_BUSY_COUNT = 50;         // 24時間以内にこれだけ入金があれば「大量の資金が集まる場所」
-const HUB_BUSY_MS = 24 * 60 * 60 * 1000;
-const HUB_UTXO_TXCOUNT = 5000;     // UTXO系: 取引数がこれ以上なら「大量の資金が集まる場所」
+const HUB_ETH = 300;               // Ethereum: 直近の入金（最大100件）をETH換算してこれ以上なら「沢山の資産が集まるところ」
+const HUB_BTC = 50;                // Bitcoin: これまでの入金合計がこれ以上（BTC）なら「沢山の資産が集まるところ」
+
+// Bitcoin の既知アドレス一覧（公開されているリッチリスト・Whale Alert 等で確認できたもの）
+// 取引所は入金用アドレスを次々に作るため、当たるのは一部の大口アドレスだけ。必要に応じて追加してください。
+const KNOWN_BTC = {
+  '34xp4vRoCGJym3xR7yCVPFHoCNxv4Twseo': 'Binance（コールドウォレット）',
+  '3M219KR5vEneNb47ewrPfWyb5jQ2DjxRP6': 'Binance（コールドウォレット）',
+  'bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h': 'Binance（ホットウォレット）',
+  '3LYJfcfHPXYJreMsASk2jkn69LWEYKzexb': 'Binance（BTCB準備金）',
+  'bc1ql49ydapnjafl5t2cp9zqpjwe6pdgmxy98859v2': 'Robinhood（コールドウォレット）',
+  'bc1qgdjqv0av3q56jvd82tkdjpy7gdp9ut8tlqmgrpmv24sq90ecnvqqjwvw97': 'Bitfinex（コールドウォレット）',
+  '1Ay8vMC7R1UbyCCZRVULMV7iQpHSAbguJP': 'Upbit（コールドウォレット）',
+};
 
 const ASSETS = {
   btc: {
-    label: 'Bitcoin (BTC)', kind: 'utxo', symbol: 'BTC', decimals: 8, hubNative: 50e8,
+    label: 'Bitcoin (BTC)', kind: 'utxo', symbol: 'BTC', decimals: 8, oklink: 'btc',
     // 片方が不調なら、もう片方（同じ形式のAPI）に自動で切り替える
     apis: ['https://mempool.space/api', 'https://blockstream.info/api'],
     explorer: 'https://mempool.space',
   },
   eth: {
-    label: 'Ethereum（ETH・USDT・USDC などのトークン）', kind: 'evm', symbol: 'ETH', decimals: 18,
+    label: 'Ethereum（ETH・USDT・USDC などのトークン）', kind: 'evm', symbol: 'ETH', decimals: 18, oklink: 'eth',
     apis: ['https://eth.blockscout.com/api/v2'],
     explorer: 'https://eth.blockscout.com',
   },
@@ -53,6 +64,15 @@ const EXCHANGE_RE = new RegExp([
 class UserError extends Error {}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// 画面に「いま STEP n を調べています」を出すためのフック（画面側で差し替える）
+let reportProgress = () => {};
+
+// 2ステップ目以降は少し間をあけてから調べる
+async function stepPause(hopsLength) {
+  reportProgress(hopsLength + 1);
+  if (hopsLength >= 2) await sleep(STEP_DELAY_MS);
+}
 
 // 公開APIは一時的な 5xx や回数制限を返すことがあるので、少し待って再試行する
 async function getJSON(url, tries = 4) {
@@ -160,6 +180,7 @@ function makeHop(from, dest, inSymbol) {
     to: dest.to,
     txid: main.txid,
     time: dest.flows[0].time,
+    lastTime: dest.flows[dest.flows.length - 1].time,
     amountText: Object.entries(bySym).map(([s, v]) => `${fmtNum(v)} ${s}`).join(' + '),
     usd,
     count: dest.flows.length,
@@ -182,6 +203,7 @@ const mempoolAdapter = {
       time: t.status?.block_time ? t.status.block_time * 1000 : null,
       inputCount: t.vin.length,
       ins: t.vin.map((v) => v.prevout?.scriptpubkey_address).filter(Boolean),
+      inputs: t.vin.map((v) => ({ txid: v.txid, vout: v.vout, value: v.prevout?.value || 0 })),
       outs: t.vout.map((o) => ({ addr: o.scriptpubkey_address, value: o.value })),
     };
   },
@@ -190,12 +212,12 @@ const mempoolAdapter = {
     const o = os?.[idx];
     return o?.spent ? o.txid : null;
   },
+  // これまでの入金合計が HUB_BTC 以上なら「沢山の資産が集まるところ」
   async hub(a, addr) {
-    const s = (await apiGet(a, `/address/${addr}`))?.chain_stats;
-    if (!s) return null;
-    if (s.tx_count >= HUB_UTXO_TXCOUNT) return `取引数 ${s.tx_count.toLocaleString()} 件のとても活発なアドレスです`;
-    if (s.funded_txo_sum >= a.hubNative) return `これまでに合計 ${fmtNum(toNum(s.funded_txo_sum, a.decimals))} ${a.symbol} が流れ込んでいます`;
-    return null;
+    const st = (await apiGet(a, `/address/${addr}`))?.chain_stats;
+    if (!st) return null;
+    const amount = toNum(st.funded_txo_sum, a.decimals);
+    return amount >= HUB_BTC ? { amount, threshold: HUB_BTC, unit: 'BTC' } : null;
   },
 };
 
@@ -210,17 +232,21 @@ async function traceUtxo(a, adapter, addr, txid) {
     from, to, txid: tx.txid, time: tx.time, count: 1,
     amountText: `${fmtNum(toNum(value, a.decimals))} ${a.symbol}`,
   });
+  const known = (ad) => (KNOWN_BTC[ad] ? { status: 'labeled', source: '既知アドレス一覧', label: KNOWN_BTC[ad] } : null);
   const hops = [utxoHop(first.ins[0] || '(不明)', addr, first, first.outs[idx].value)];
   let cur = { tx: first, idx, addr, value: first.outs[idx].value };
 
   while (true) {
-    if (hops.length >= 2) {
+    await stepPause(hops.length);
+    const k = known(cur.addr);
+    if (k) return { ...k, hops };
+    if (hops.length >= 2) {                                 // 入力したアドレス以外
       const hub = await adapter.hub(a, cur.addr);
-      if (hub) return { status: 'hub', hops, note: hub };
+      if (hub) return { status: 'hub', ...hub, hops };
     }
 
     const nextId = await adapter.spender(a, cur.tx, cur.idx);
-    if (!nextId) return { status: 'rest', hops };          // まだ動いていない
+    if (!nextId) return { status: 'unknown', reason: 'rest', hops };   // まだ動いていない
 
     const next = await adapter.getTx(a, nextId);
     if (!next) return { status: 'unknown', hops };
@@ -229,17 +255,23 @@ async function traceUtxo(a, adapter, addr, txid) {
     const inSet = new Set(next.ins);
     const outs = next.outs.map((o, i) => ({ ...o, i })).filter((o) => o.addr && !inSet.has(o.addr));
     const best = outs.length ? outs.reduce((m, o) => (Number(o.value) > Number(m.value) ? o : m)) : null;
+    if (!best || Number(best.value) < Number(cur.value) * FOLLOW_RATIO) return { status: 'unknown', reason: 'split', hops };
 
-    // 大量の入力をまとめる取引＝取引所などの入金集約によくある形
-    if (next.inputCount >= CONSOLIDATION_INPUTS && best) {
-      hops.push(utxoHop(cur.addr, best.addr, next, best.value));
-      return { status: 'hub', hops, note: `入力 ${next.inputCount} 件をまとめる取引（取引所などの入金集約によくある形）で、ここに集められました` };
+    // 合流：同じ取引に、追っているお金以外の入力が入っていたら記録する
+    const others = next.inputs.filter((i) => !(i.txid === cur.tx.txid && i.vout === cur.idx));
+    const otherValue = others.reduce((sum, i) => sum + Number(i.value), 0);
+    const merge = otherValue >= Number(cur.value) * MERGE_MIN_RATIO
+      ? { text: `${fmtNum(toNum(otherValue, a.decimals))} ${a.symbol}`, count: others.length }
+      : null;
+
+    if (hops.length >= MAX_STEPS) {
+      // 最大ステップに達していても、次が既知アドレスならそこまでは載せる
+      const kb = known(best.addr);
+      if (!kb) return { status: 'unknown', reason: 'max', hops };
+      hops.push({ ...utxoHop(cur.addr, best.addr, next, best.value), merge, ratio: Number(best.value) / Number(cur.value) });
+      return { ...kb, hops };
     }
-
-    if (!best || Number(best.value) < Number(cur.value) * FOLLOW_RATIO) return { status: 'unknown', hops }; // 分散
-    if (hops.length >= MAX_STEPS) return { status: 'unknown', hops };
-
-    hops.push(utxoHop(cur.addr, best.addr, next, best.value));
+    hops.push({ ...utxoHop(cur.addr, best.addr, next, best.value), merge, ratio: Number(best.value) / Number(cur.value) });
     cur = { tx: next, idx: best.i, addr: best.addr, value: best.value };
   }
 }
@@ -247,7 +279,7 @@ async function traceUtxo(a, adapter, addr, txid) {
 /* =========================================================
  *  EVM 系（Blockscout API）
  *  受け取った後の送金（ネイティブ通貨＋全ERC-20）をドル換算で集計し、
- *  8割以上が移った先を次の行き先とする。スワップ（DEX等のコントラクト
+ *  6割以上が移った先を次の行き先とする。スワップ（DEX等のコントラクト
  *  経由）で別トークンに替えてから送った分も、同じお金として数える。
  *  ラベルは取引一覧に埋め込まれたアドレス情報から取る。
  * ========================================================= */
@@ -276,11 +308,16 @@ function evmLabel(obj) {
   const protocol = tags.filter((t) => t.tagType === 'protocol').map((t) => t.name);
   const generic = tags.filter((t) => t.tagType === 'generic').map((t) => String(t.name));
   const pub = (obj?.public_tags || []).map((t) => t.display_name || t.label || t.name).filter(Boolean);
-  const label = named[0] || pub[0] || protocol[0] || obj?.ens_domain_name || (obj?.is_contract ? obj?.name : '') || '';
-  const all = [label, ...named, ...pub, ...protocol, ...generic].join(' | ');
+  const all = [...named, ...pub, ...protocol, ...generic].join(' | ');
+  // 詐欺・ハッキング系のラベルは「行き先」ではないので、ラベルなし扱いで追跡を続ける
+  const bad = /phish|scam|fake|hack|exploit|drainer|heist|attacker|fraud/i.test(all);
+  const label = bad ? '' : (named[0] || pub[0] || protocol[0] || '');
   const isDex = /\bdex\b|decentralized|swap|router|aggregator|bridge/i.test(all);
-  const isExchange = !isDex && (EXCHANGE_RE.test(all) || generic.some((g) => /exchange|hot wallet|cold wallet|\bcex\b/i.test(g)));
-  return { label, isExchange, isContract: !!obj?.is_contract };
+  const isExchange = !bad && !isDex && (EXCHANGE_RE.test(all) || generic.some((g) => /exchange|hot wallet|cold wallet|\bcex\b/i.test(g)));
+  const isContract = !!obj?.is_contract;
+  // 「辿り着いた」と言えるラベル：交換業者、またはコントラクト以外の名前付きアドレス
+  const stop = !!label && (isExchange || !isContract);
+  return { label, isExchange, isContract, stop };
 }
 
 // 新しい順に返る一覧から、afterMs 以降のものを集める
@@ -323,54 +360,81 @@ async function evmOutflows(a, addr, afterMs, excludeTx) {
   return flows.filter((f) => f.usd > 0 && !sameAddr(f.to, addr)).sort((x, y) => x.time - y.time);
 }
 
-// 「大量の資金が集まる場所」か（直近の入金で判定）
+// 合流：受け取ってから送り出すまでの間に、他から入ってきたお金（ドル換算）
+async function evmMerge(a, addr, fromMs, toMs, excludeTx, trackedUsd) {
+  const rate = await nativeUsd(a);
+  const [txs, tts] = await Promise.all([
+    collectSince(a, `/addresses/${addr}/transactions`, { filter: 'to' }, fromMs, 3),
+    collectSince(a, `/addresses/${addr}/token-transfers`, { type: 'ERC-20', filter: 'to' }, fromMs, 3),
+  ]);
+  let usd = 0;
+  let count = 0;
+  const inWindow = (ts) => { const t = Date.parse(ts); return t >= fromMs && t <= toMs; };
+  for (const it of txs) {
+    if (it.status === 'error' || sameAddr(it.hash, excludeTx) || !inWindow(it.timestamp)) continue;
+    const v = toNum(it.value, 18) * rate;
+    if (v > 0) { usd += v; count++; }
+  }
+  for (const it of tts) {
+    if (!sameAddr(it.to?.hash, addr) || sameAddr(it.transaction_hash, excludeTx) || !inWindow(it.timestamp)) continue;
+    const v = toNum(it.total?.value, Number(it.total?.decimals ?? 18)) * tokenUsdRate(it.token);
+    if (v > 0) { usd += v; count++; }
+  }
+  return usd >= trackedUsd * MERGE_MIN_RATIO ? { text: fmtUsd(usd), count } : null;
+}
+
+// 「沢山の資産が集まるところ」か（直近の入金をETH換算して判定）
 async function evmHub(a, addr) {
   const rate = await nativeUsd(a);
+  if (!(rate > 0)) return null;
   const [txs, tts] = await Promise.all([
     apiGet(a, `/addresses/${addr}/transactions?filter=to`),
     apiGet(a, `/addresses/${addr}/token-transfers?type=ERC-20&filter=to`),
   ]);
   let usd = 0;
-  let busy = false;
-  for (const items of [txs?.items || [], tts?.items || []]) {
-    if (items.length >= HUB_BUSY_COUNT && Date.parse(items[0].timestamp) - Date.parse(items[items.length - 1].timestamp) <= HUB_BUSY_MS) busy = true;
-  }
-  for (const it of txs?.items || []) usd += toNum(it.value, 18) * rate;
+  for (const it of txs?.items || []) if (it.status !== 'error') usd += toNum(it.value, 18) * rate;
   for (const it of tts?.items || []) usd += toNum(it.total?.value, Number(it.total?.decimals ?? 18)) * tokenUsdRate(it.token);
-  if (busy) return '24時間以内に50件以上の入金がある、とても活発なアドレスです';
-  if (usd >= HUB_USD) return `直近の入金だけで ${fmtUsd(usd)} が流れ込んでいるアドレスです`;
-  return null;
+  const amount = usd / rate;
+  return amount >= HUB_ETH ? { amount, threshold: HUB_ETH, unit: 'ETH' } : null;
 }
 
 // first = { hop, toObj, time, usd, symbol }
 async function traceEvmFrom(a, first) {
   const hops = [first.hop];
   let cur = first;
+  const labeled = (info) => ({ status: 'labeled', source: 'Blockscout', label: info.label, hops });
 
   while (true) {
+    await stepPause(hops.length);
     const info = evmLabel(cur.toObj);
-    if (info.isExchange) return { status: 'exchange', label: info.label, hops };
-    if (hops.length >= 2) {                                 // 入力したアドレス以外
-      if (info.label && !info.isContract) return { status: 'hub', label: info.label, hops };
+    // 入力したアドレス自体は、交換業者のときだけ「辿り着いた」とする
+    if (info.stop && (info.isExchange || hops.length >= 2)) return labeled(info);
+    if (hops.length >= 2) {
       const hub = await evmHub(a, cur.toObj.hash);
-      if (hub) return { status: 'hub', hops, note: hub };
+      if (hub) return { status: 'hub', ...hub, hops };
     }
-    if (info.isContract) return { status: 'unknown', hops };   // ラベルのないコントラクト
+    if (info.isContract) return { status: 'unknown', reason: 'contract', hops };
 
     const all = await evmOutflows(a, cur.toObj.hash, cur.time, cur.hop.txid);
     // DEX・ブリッジ等のコントラクトへの送金はスワップ等の途中経過として、行き先候補から外す
     const flows = all.filter((f) => !f.toObj.is_contract || evmLabel(f.toObj).isExchange);
-    const outUsd = all.reduce((s, f) => s + f.usd, 0);
-    if (outUsd < cur.usd * REST_RATIO) return { status: 'rest', hops };
+    const outUsd = all.reduce((sum, f) => sum + f.usd, 0);
+    if (outUsd < cur.usd * REST_RATIO) return { status: 'unknown', reason: 'rest', hops };
 
     const dest = pickDestination(flows, cur.usd, 'usd');
-    if (!dest) return { status: 'unknown', hops };
+    if (!dest) return { status: 'unknown', reason: 'split', hops };
 
     const hop = makeHop(cur.toObj.hash, dest, cur.symbol);
+    hop.ratio = cur.usd > 0 ? dest.total / cur.usd : null;
+    hop.merge = await evmMerge(a, cur.toObj.hash, cur.time, hop.lastTime, cur.hop.txid, cur.usd);
     const destObj = dest.flows[0].toObj;
-    const isLast = hops.length >= MAX_STEPS;
-    // 最大ステップに達していても、次が交換業者ならそこまでは載せる
-    if (isLast && !evmLabel(destObj).isExchange) return { status: 'unknown', hops };
+    if (hops.length >= MAX_STEPS) {
+      // 最大ステップに達していても、次がラベル付きならそこまでは載せる
+      const di = evmLabel(destObj);
+      if (!di.stop) return { status: 'unknown', reason: 'max', hops };
+      hops.push(hop);
+      return labeled(di);
+    }
     hops.push(hop);
     cur = { hop, toObj: destObj, time: hop.time, usd: dest.total, symbol: hop.mainSymbol };
   }
@@ -422,26 +486,53 @@ function txUrl(a, txid) {
 function addrUrl(a, addr) {
   return `${a.explorer}/address/${addr}`;
 }
+function oklinkAddr(a, addr) {
+  return `https://www.oklink.com/${a.oklink}/address/${addr}`;
+}
+function oklinkTx(a, txid) {
+  return `https://www.oklink.com/${a.oklink}/tx/${txid}`;
+}
 
 /* ---------- 結果の文言 ---------- */
 
+const CHECK_TEXT = '自分でもOKLinkなどで確認してみよう！';
+const SORRY_TITLE = 'ちょっとよく分からなかったよ。';
+const SORRY_TEXT = '手動でOKLinkなどで確認してみて、分からなければ専門家に相談してみよう！';
+
+function fmtAmount(v) {
+  return v.toLocaleString('en-US', { maximumFractionDigits: v >= 100 ? 0 : 2 });
+}
+
 function verdictText(result) {
-  if (result.status === 'exchange') return `多分、交換業者までたどり着けたよ。${result.label ? `（${result.label}）` : ''}`;
-  if (result.status === 'hub') return '交換業者じゃないけど、ここにたどり着いた。詳細は自分で調べてね。';
-  if (result.status === 'rest') return `STEP ${result.hops.length} の先で、資金が止まっているよ（まだ動いていない）。`;
-  return '';
+  if (result.status === 'labeled') {
+    return result.source === 'Blockscout'
+      ? `Blockscout:${result.label}に辿り着いたよ！（多分）`
+      : `${result.label}に辿り着いたよ！（多分）`;
+  }
+  if (result.status === 'hub') {
+    return `沢山の資産が集まってるところに辿り着いたよ（約${fmtAmount(result.amount)} ${result.unit}　閾値 ${result.threshold} ${result.unit}）`;
+  }
+  return SORRY_TITLE;
 }
 
 function finalTitle(result) {
-  if (result.status === 'exchange') return `終着点: 交換業者${result.label ? `（${result.label}）` : ''}`;
-  if (result.status === 'hub') return `終着点: 大量の資金が集まるアドレス${result.label ? `（${result.label}）` : ''}`;
-  return '終着点: ここで停止中';
+  if (result.status === 'labeled') return `終着点: ${result.source === 'Blockscout' ? 'Blockscout:' : ''}${result.label}`;
+  return `終着点: 沢山の資産が集まってるところ（約${fmtAmount(result.amount)} ${result.unit}）`;
 }
 
-function hopDetail(h) {
+// 受け取った額のうち、何%が次へ移ったか
+function ratioText(h) {
+  if (!(h.ratio > 0)) return '';
+  const pct = Math.round(h.ratio * 100);
+  if (pct > 100) return `${pct}%が移動（合流分を含む）`;
+  return `${pct}%が移動`;
+}
+
+function hopDetail(h, withMerge = true) {
   const extra = [];
   if (h.count > 1) extra.push(`${h.count}件に分けて送金`);
   if (h.swapped) extra.push('スワップ後');
+  if (withMerge && h.merge) extra.push(`他から ${h.merge.text} 合流`);
   return extra.length ? `（${extra.join('・')}）` : '';
 }
 
@@ -481,6 +572,48 @@ function shortHash(h) {
   return h.length > 20 ? `${h.slice(0, 10)}…${h.slice(-8)}` : h;
 }
 
+// 合流の横箱：他から入ってきたお金を、矢印に向かって合流させて描く
+function drawMerge(ctx, merge, x, y, w, h, ax) {
+  const bh = 62, lineY = y + 47, by = lineY - bh / 2;   // 線は STEP 行と tx 行のすき間を通す
+  roundRect(ctx, x, by, w, bh, 10);
+  ctx.fillStyle = C.panel;
+  ctx.fill();
+  ctx.setLineDash([6, 4]);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = C.hub;
+  ctx.stroke();
+  // 箱 → 本線への合流線
+  ctx.beginPath();
+  ctx.moveTo(x, lineY);
+  ctx.lineTo(ax + 14, lineY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = C.hub;
+  ctx.beginPath();
+  ctx.moveTo(ax + 6, lineY);
+  ctx.lineTo(ax + 16, lineY - 6);
+  ctx.lineTo(ax + 16, lineY + 6);
+  ctx.closePath();
+  ctx.fill();
+  fitText(ctx, `合流 ＋${merge.text}`, x + 14, by + 27, w - 28, 15, FONT, 'bold');
+  ctx.fillStyle = C.muted;
+  fitText(ctx, `他のアドレスから ${merge.count} 件`, x + 14, by + 49, w - 28, 13, FONT);
+}
+
+// 若葉マーク（左が黄、右が緑の矢羽根形）
+function drawLeaf(ctx, x, y, w) {
+  const h = w * 1.5;
+  const half = (pts, color) => {
+    ctx.beginPath();
+    pts.forEach(([px, py], i) => (i ? ctx.lineTo(x + px * w, y + py * h) : ctx.moveTo(x + px * w, y + py * h)));
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  };
+  half([[0, 0], [0.5, 0.3], [0.5, 1], [0, 0.7]], '#ffd400');
+  half([[1, 0], [0.5, 0.3], [0.5, 1], [1, 0.7]], '#00a040');
+}
+
 function draw(canvas, a, result) {
   const W = 1000, PAD = 50, NODE_H = 96, GAP = 120, HEAD = 190, FOOT = 80;
   const nodes = [result.hops[0].from, ...result.hops.map((h) => h.to)];
@@ -509,10 +642,9 @@ function draw(canvas, a, result) {
   const endColor = result.status === 'hub' ? C.hub : C.ok;
   ctx.fillStyle = endColor;
   fitText(ctx, `▶ ${verdictText(result)}`, PAD, 134, W - PAD * 2, 20, FONT, 'bold');
-  if (result.note) {
-    ctx.fillStyle = C.muted;
-    fitText(ctx, `　${result.note}`, PAD, 162, W - PAD * 2, 15, FONT);
-  }
+  drawLeaf(ctx, PAD + 6, 147, 14);
+  ctx.fillStyle = C.text;
+  fitText(ctx, CHECK_TEXT, PAD + 30, 164, W - PAD * 2 - 30, 16, FONT, 'bold');
 
   const last = nodes.length - 1;
   nodes.forEach((addr, i) => {
@@ -553,11 +685,21 @@ function draw(canvas, a, result) {
       ctx.closePath();
       ctx.fill();
 
-      const maxW = W - PAD - ax - 40;
+      const maxW = (h.merge ? 640 : W - PAD) - ax - 40;
+      if (h.merge) drawMerge(ctx, h.merge, W - PAD - 270, y1, 270, y2 - y1, ax);
       ctx.fillStyle = C.accent;
       fitText(ctx, `STEP ${i + 1}　${h.amountText}　${fmtUsd(h.usd)}`, ax + 30, y1 + 38, maxW, 17, FONT, 'bold');
+      // 2行目：移動割合（緑）＋ tx・日時
+      let tx2 = ax + 30;
+      if (h.ratio) {
+        ctx.fillStyle = C.ok;
+        ctx.font = `bold 14px ${FONT}`;
+        const rt = ratioText(h);
+        ctx.fillText(rt, tx2, y1 + 66);
+        tx2 += ctx.measureText(rt).width + 14;
+      }
       ctx.fillStyle = C.muted;
-      fitText(ctx, `tx ${shortHash(h.txid)}　${fmtTime(h.time)}　${hopDetail(h)}`, ax + 30, y1 + 66, maxW, 14, MONO);
+      fitText(ctx, `tx ${shortHash(h.txid)}　${fmtTime(h.time)}　${hopDetail(h, false)}`, tx2, y1 + 66, maxW - (tx2 - ax - 30), 14, MONO);
     }
   });
 
@@ -572,6 +714,18 @@ function draw(canvas, a, result) {
 
 const $ = (id) => document.getElementById(id);
 
+const LEAF_SVG = '<svg viewBox="0 0 24 34" width="13" height="18" aria-hidden="true">'
+  + '<path d="M1 1 L12 9 L12 33 L1 25 Z" fill="#ffd400" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>'
+  + '<path d="M23 1 L12 9 L12 33 L23 25 Z" fill="#00a040" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+
+// 「OKLinkで確認してみよう」：左に若葉マーク、文字はリンク、右に「クリック！」
+function checkLink(text) {
+  return `<button type="button" class="check-link" data-open-guide aria-label="${esc(text)}（OKLinkでの確認方法を開く）">`
+    + `<span class="leaf">${LEAF_SVG}</span>`
+    + `<span class="check-text">${esc(text)}</span>`
+    + `<span class="leaf-tip">クリック！</span></button>`;
+}
+
 function showStatus(cls, html) {
   const el = $('status');
   el.className = cls;
@@ -581,6 +735,44 @@ function showStatus(cls, html) {
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// OKLink の確認方法ポップアップ
+function openGuide(ctx) {
+  if (!ctx) return;
+  const { a, addr, txid, finalAddr } = ctx;
+  const link = (href, text) => `<li><a href="${esc(href)}" target="_blank" rel="noopener">${esc(text)}</a></li>`;
+  $('guide-links').innerHTML = [
+    link(oklinkAddr(a, addr), `送金先アドレスをOKLinkで開く（${shortHash(addr)}）`),
+    link(oklinkTx(a, txid), 'あなたの送金（トランザクション）をOKLinkで開く'),
+    finalAddr && !sameAddr(finalAddr, addr) ? link(oklinkAddr(a, finalAddr), `たどり着いたアドレスをOKLinkで開く（${shortHash(finalAddr)}）`) : '',
+  ].join('');
+  $('guide').hidden = false;
+  $('guide-close').focus();
+}
+
+function closeGuide() {
+  $('guide').hidden = true;
+}
+
+/* ---------- 結果のキャッシュとクールダウン（APIに優しく） ---------- */
+
+const CACHE_TTL_MS = 30 * 60 * 1000;   // 同じ検索の結果を30分間おぼえておく
+const COOLDOWN_SEC = 15;               // 調べたあと、次に押せるまでの秒数
+
+function cacheKey(assetKey, addr, txid) {
+  return `oreno-crypto:v2:${assetKey}:${addr.toLowerCase()}:${txid.toLowerCase()}`;
+}
+function cacheGet(key) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || 'null');
+    if (v && Date.now() - v.savedAt < CACHE_TTL_MS) return v;
+    localStorage.removeItem(key);
+  } catch (_) { /* 使えないブラウザでは無視 */ }
+  return null;
+}
+function cacheSet(key, result) {
+  try { localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), result })); } catch (_) { /* 無視 */ }
 }
 
 function init() {
@@ -593,40 +785,100 @@ function init() {
   }
 
   let current = null;
+  let guideCtx = null;
+
+  let cooldownTimer = null;
+  const goLabel = $('go').textContent;
+  function startCooldown() {
+    let left = COOLDOWN_SEC;
+    $('go').disabled = true;
+    const tick = () => {
+      if (left <= 0) {
+        clearInterval(cooldownTimer);
+        $('go').disabled = false;
+        $('go').textContent = goLabel;
+        return;
+      }
+      $('go').textContent = `あと ${left} 秒で再検索できます`;
+      left--;
+    };
+    tick();
+    cooldownTimer = setInterval(tick, 1000);
+  }
 
   $('form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const a = ASSETS[$('asset').value];
+    if ($('go').disabled) return;
+    const assetKey = $('asset').value;
+    const a = ASSETS[assetKey];
     const addr = $('address').value.trim();
     let txid = $('txid').value.trim();
     if (a.kind === 'utxo') txid = txid.replace(/^0x/i, '').toLowerCase();
 
     $('result').hidden = true;
     $('go').disabled = true;
-    showStatus('', '調査中…（数秒〜1分ほどかかります）');
+    const key = cacheKey(assetKey, addr, txid);
+    const cached = cacheGet(key);
+    let usedApi = false;
 
     try {
-      const result = await trace(a, addr, txid);
+      let result;
+      if (cached) {
+        result = cached.result;
+      } else {
+        usedApi = true;
+        showStatus('', '調査中…（1〜2分ほどかかることがあります）');
+        reportProgress = (n) => showStatus('', `調査中… STEP ${n} を確認しています（APIに負担をかけないよう、ゆっくり進めています）`);
+        result = await trace(a, addr, txid);
+        cacheSet(key, result);
+      }
+      const finalAddr = result.hops[result.hops.length - 1]?.to;
+      guideCtx = { a, addr, txid, finalAddr };
+
       if (result.status === 'unknown') {
-        showStatus('sorry', 'ごめん、ちょっと分からない。複雑かも？<small>3ステップ以内に行き先を推測できませんでした。</small>');
+        showStatus('sorry', `<strong>${esc(SORRY_TITLE)}</strong><div class="check">${checkLink(SORRY_TEXT)}</div>`);
         return;
       }
       current = { a, result, txid };
+      const cachedNote = cached ? `<small>※ ${fmtTime(cached.savedAt)} に調べた結果を表示しています（30分間は再利用します）</small>` : '';
       showStatus(result.status === 'hub' ? 'hub' : 'ok',
-        `<strong>${esc(verdictText(result))}</strong>${result.note ? `<small>${esc(result.note)}</small>` : ''}`);
+        `<strong>${esc(verdictText(result))}</strong>${cachedNote}<div class="check">${checkLink(CHECK_TEXT)}</div>`);
       draw($('canvas'), a, result);
       $('hops').innerHTML = result.hops.map((h, i) => `
         <li>STEP ${i + 1}: <a href="${esc(addrUrl(a, h.from))}" target="_blank" rel="noopener">${esc(shortHash(h.from))}</a>
         → <a href="${esc(addrUrl(a, h.to))}" target="_blank" rel="noopener">${esc(shortHash(h.to))}</a>
-        （${esc(h.amountText)} ${esc(fmtUsd(h.usd || 0))}）${esc(hopDetail(h))}
-        <a href="${esc(txUrl(a, h.txid))}" target="_blank" rel="noopener">トランザクションを見る</a></li>`).join('');
+        （${esc(h.amountText)} ${esc(fmtUsd(h.usd || 0))}）${h.ratio ? `<strong class="ratio">${esc(ratioText(h))}</strong>` : ''}${esc(hopDetail(h))}
+        <a href="${esc(oklinkTx(a, h.txid))}" target="_blank" rel="noopener">OKLinkで見る</a></li>`).join('');
       $('result').hidden = false;
     } catch (err) {
       console.error(err);
       showStatus('error', esc(err instanceof UserError ? err.message : '予期しないエラーが発生しました。入力内容を確認して、もう一度お試しください。'));
     } finally {
-      $('go').disabled = false;
+      reportProgress = () => {};
+      if (usedApi) startCooldown();
+      else $('go').disabled = false;
     }
+  });
+
+  // 若葉マーク → ポップアップ
+  $('status').addEventListener('click', (e) => {
+    if (e.target.closest('[data-open-guide]')) openGuide(guideCtx);
+  });
+  $('guide-close').addEventListener('click', closeGuide);
+  $('guide').addEventListener('click', (e) => { if (e.target === $('guide')) closeGuide(); });
+
+  // 使用ライブラリ・API のポップアップ
+  const closeLibs = () => { $('libs').hidden = true; };
+  $('open-libs').addEventListener('click', (e) => {
+    e.preventDefault();
+    $('libs').hidden = false;
+    $('libs-close').focus();
+  });
+  $('libs-close').addEventListener('click', closeLibs);
+  $('libs').addEventListener('click', (e) => { if (e.target === $('libs')) closeLibs(); });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { closeGuide(); closeLibs(); }
   });
 
   $('download').addEventListener('click', () => {

@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>俺の暗号資産、どこ行った？</title>
-  <meta name="description" content="送金先アドレスとトランザクションIDから、暗号資産の行き先を3ステップまで追跡して図にする簡易検索ページ">
+  <meta name="description" content="送金先アドレスとトランザクションIDから、暗号資産の行き先を数ステップ追跡して図にする簡易検索ページ">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header>
     <h1>俺の暗号資産、<span>どこ行った？</span></h1>
-    <p class="lead">送ったトランザクションから、お金の行き先を最大3ステップまで追いかけます。</p>
+    <p class="lead">送ったトランザクションから、お金の行き先を数ステップ追いかけます。</p>
   </header>
 
   <main>
@@ -41,11 +41,25 @@
     </section>
   </main>
 
-  <footer>
-    <p>※ 公開されているブロックチェーンの記録から機械的に推測した結果です。正確さは保証できません。</p>
+  <div id="guide" class="overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+      <h2 id="guide-title">OKLinkで自分でも確認してみよう</h2>
+      <ul id="guide-links" class="guide-links"></ul>
+      <h3>とても簡易的な追跡手順</h3>
+      <ol>
+        <li>上のリンクから、送金先アドレスを OKLink で開く</li>
+        <li>取引の一覧で、あなたが送った「後」に出ていった取引を探す</li>
+        <li>大きな金額が送られた先のアドレスをクリックして開き、2 をくり返す</li>
+        <li>アドレスに「Binance」などの名前（ラベル）が付いていたら、そこが行き先の目安</li>
+      </ol>
+      <p class="guide-more">詳しくはググったりAIに聞いてみよう！</p>
+      <button id="guide-close" type="button">閉じる</button>
+    </div>
+  </div>
 
-    <details id="libs">
-      <summary>使用ライブラリ・API</summary>
+  <div id="libs" class="overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="libs-title">
+      <h2 id="libs-title">使用ライブラリ・API</h2>
       <p>外部JavaScriptライブラリは使用していません（素の HTML / CSS / JavaScript と Canvas API のみ）。ブロックチェーンのデータは以下の公開APIから取得しています。</p>
       <ul>
         <li><a href="https://mempool.space/docs/api" target="_blank" rel="noopener">mempool.space API</a>（Bitcoin）</li>
@@ -53,9 +67,13 @@
         <li><a href="https://docs.blockscout.com/" target="_blank" rel="noopener">Blockscout API</a>（Ethereum・ERC-20トークン、アドレスのラベル）</li>
       </ul>
       <p>各APIの利用規約・回数制限に従ってご利用ください。</p>
-    </details>
+      <button id="libs-close" type="button">閉じる</button>
+    </div>
+  </div>
 
-    <p class="copyright">© 2026 K.S — Released under the <a href="LICENSE">MIT License</a> ｜ <a href="#libs" onclick="document.getElementById('libs').open = true">使用ライブラリ</a></p>
+  <footer>
+    <p>※ 公開されているブロックチェーンの記録から機械的に推測した結果です。正確さは保証できません。</p>
+    <p class="copyright">© 2026 K.S — Released under the <a href="LICENSE">MIT License</a> ｜ <a href="#" id="open-libs">使用ライブラリ</a></p>
   </footer>
 
   <script src="app.js"></script>
