@@ -21,7 +21,7 @@
       </label>
       <label>
         送金先アドレス
-        <input id="address" type="text" placeholder="例: bc1q... / 0x... / T..." required spellcheck="false">
+        <input id="address" type="text" placeholder="例: bc1q... / 0x..." required spellcheck="false">
       </label>
       <label>
         トランザクションID
@@ -43,17 +43,14 @@
 
   <footer>
     <p>※ 公開されているブロックチェーンの記録から機械的に推測した結果です。正確さは保証できません。</p>
-    <p>※ 詐欺被害の可能性がある場合は、警察の相談窓口（#9110）や各都道府県警察のサイバー犯罪相談窓口へ。「資金を取り戻せます」と連絡してくる業者は二次被害の詐欺であることが多いので注意してください。</p>
 
     <details id="libs">
       <summary>使用ライブラリ・API</summary>
       <p>外部JavaScriptライブラリは使用していません（素の HTML / CSS / JavaScript と Canvas API のみ）。ブロックチェーンのデータは以下の公開APIから取得しています。</p>
       <ul>
         <li><a href="https://mempool.space/docs/api" target="_blank" rel="noopener">mempool.space API</a>（Bitcoin）</li>
-        <li><a href="https://litecoinspace.org/docs/api" target="_blank" rel="noopener">litecoinspace.org API</a>（Litecoin）</li>
-        <li><a href="https://www.blockcypher.com/dev/" target="_blank" rel="noopener">BlockCypher API</a>（Dogecoin）</li>
-        <li><a href="https://docs.blockscout.com/" target="_blank" rel="noopener">Blockscout API</a>（Ethereum / Polygon / Base / Arbitrum、ERC-20）</li>
-        <li><a href="https://developers.tron.network/reference" target="_blank" rel="noopener">TronGrid API</a>（TRON / USDT TRC-20）</li>
+        <li><a href="https://github.com/Blockstream/esplora/blob/master/API.md" target="_blank" rel="noopener">Blockstream Esplora API</a>（Bitcoin・予備）</li>
+        <li><a href="https://docs.blockscout.com/" target="_blank" rel="noopener">Blockscout API</a>（Ethereum・ERC-20トークン、アドレスのラベル）</li>
       </ul>
       <p>各APIの利用規約・回数制限に従ってご利用ください。</p>
     </details>

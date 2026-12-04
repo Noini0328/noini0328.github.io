@@ -86,3 +86,5 @@ footer details { margin: 16px 0; }
 footer summary { cursor: pointer; }
 footer ul { padding-left: 20px; }
 .copyright { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 20px; text-align: center; }
+
+#status.hub { border-color: #c49bff; }
