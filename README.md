@@ -20,6 +20,11 @@
 
 [モンティホール問題の可視化](https://noini0328.github.io/Informatics/bayes/monty_hall_convergence.html)
 
+### 暗号資産
+
+[暗号資産の動きを簡易に可視化](https://noini0328.github.io/Informatics/CryptoAssetsEasy/index.html)
+
+
 ### kd-tree(KDツリー）
 
 [kdツリーによる近傍探索（範囲探索）の可視化](https://noini0328.github.io/Informatics/kd-tree/kdtree.html)

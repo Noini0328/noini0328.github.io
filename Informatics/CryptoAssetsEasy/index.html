@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>俺の暗号資産、どこ行った？</title>
+  <meta name="description" content="送金先アドレスとトランザクションIDから、暗号資産の行き先を3ステップまで追跡して図にする簡易検索ページ">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>俺の暗号資産、<span>どこ行った？</span></h1>
+    <p class="lead">送ったトランザクションから、お金の行き先を最大3ステップまで追いかけます。</p>
+  </header>
+
+  <main>
+    <form id="form" autocomplete="off">
+      <label>
+        暗号資産の種類
+        <select id="asset" required></select>
+      </label>
+      <label>
+        送金先アドレス
+        <input id="address" type="text" placeholder="例: bc1q... / 0x... / T..." required spellcheck="false">
+      </label>
+      <label>
+        トランザクションID
+        <input id="txid" type="text" placeholder="送金したときのTXID（ハッシュ）" required spellcheck="false">
+      </label>
+      <button id="go" type="submit">追跡する</button>
+    </form>
+
+    <section id="status" hidden></section>
+
+    <section id="result" hidden>
+      <canvas id="canvas"></canvas>
+      <div class="actions">
+        <button id="download" type="button">PNGでダウンロード</button>
+      </div>
+      <ol id="hops"></ol>
+    </section>
+  </main>
+
+  <footer>
+    <p>※ 公開されているブロックチェーンの記録から機械的に推測した結果です。正確さは保証できません。</p>
+    <p>※ 詐欺被害の可能性がある場合は、警察の相談窓口（#9110）や各都道府県警察のサイバー犯罪相談窓口へ。「資金を取り戻せます」と連絡してくる業者は二次被害の詐欺であることが多いので注意してください。</p>
+
+    <details id="libs">
+      <summary>使用ライブラリ・API</summary>
+      <p>外部JavaScriptライブラリは使用していません（素の HTML / CSS / JavaScript と Canvas API のみ）。ブロックチェーンのデータは以下の公開APIから取得しています。</p>
+      <ul>
+        <li><a href="https://mempool.space/docs/api" target="_blank" rel="noopener">mempool.space API</a>（Bitcoin）</li>
+        <li><a href="https://litecoinspace.org/docs/api" target="_blank" rel="noopener">litecoinspace.org API</a>（Litecoin）</li>
+        <li><a href="https://www.blockcypher.com/dev/" target="_blank" rel="noopener">BlockCypher API</a>（Dogecoin）</li>
+        <li><a href="https://docs.blockscout.com/" target="_blank" rel="noopener">Blockscout API</a>（Ethereum / Polygon / Base / Arbitrum、ERC-20）</li>
+        <li><a href="https://developers.tron.network/reference" target="_blank" rel="noopener">TronGrid API</a>（TRON / USDT TRC-20）</li>
+      </ul>
+      <p>各APIの利用規約・回数制限に従ってご利用ください。</p>
+    </details>
+
+    <p class="copyright">© 2026 K.S — Released under the <a href="LICENSE">MIT License</a> ｜ <a href="#libs" onclick="document.getElementById('libs').open = true">使用ライブラリ</a></p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
