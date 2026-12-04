@@ -1,0 +1,23 @@
+# 俺の暗号資産、どこ行った？ — レンタルサーバー（Apache）用の設定
+
+# フォルダの中身を一覧表示しない
+Options -Indexes
+
+# ブラウザから見せる必要のないファイルを隠す
+#   ・ドットで始まるファイル（.gitignore .nojekyll など）
+#   ・ローカル試験用の server.py、説明書の README.md
+#   ・ログやバックアップっぽいファイル（csv / log / bak / 編集ソフトの一時ファイル）
+<FilesMatch "(^\.|^server\.py$|^README\.md$|\.(csv|log|jsonl|bak|old|orig|swp)$|~$)">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+# LICENSE（拡張子なし）をテキストとして表示する
+<Files "LICENSE">
+  ForceType "text/plain; charset=utf-8"
+</Files>
