@@ -131,3 +131,16 @@ footer a { color: var(--muted); }
 .modal a { color: var(--accent); }
 .modal p { color: var(--muted); font-size: 14px; }
 #hops .ratio { color: var(--ok); font-weight: 700; margin: 0 4px; }
+
+/* ポップアップ：追跡ルート */
+.route { list-style: none; padding: 0; margin: 8px 0 0; counter-reset: none; }
+.route li { padding: 8px 0; border-top: 1px dashed var(--line); font-size: 14px; line-height: 1.7; }
+.route li:first-child { border-top: 0; }
+.route a { color: var(--accent); word-break: break-all; }
+.route-step { display: inline-block; font-weight: 700; color: var(--text); margin-right: 8px; }
+.route-arrow { color: var(--muted); margin: 0 6px; }
+.route-ratio { display: inline-block; margin-left: 8px; color: var(--ok); font-weight: 700; font-size: 13px; }
+.route-note { margin: 0; }
+.route-wrap { margin-top: 16px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+.route-wrap summary { cursor: pointer; font-weight: 700; font-size: 14px; color: var(--text); }
+.route-wrap[open] summary { margin-bottom: 8px; }

@@ -45,6 +45,11 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="guide-title">
       <h2 id="guide-title">OKLinkで自分でも確認してみよう</h2>
       <ul id="guide-links" class="guide-links"></ul>
+      <details id="guide-route-wrap" class="route-wrap" hidden>
+        <summary>追跡結果の道すじをOKLinkでたどる（STEPごとのリンク）</summary>
+        <p class="route-note">上から順にクリックすると、このページが追跡したルートを OKLink で確認できます。</p>
+        <div id="guide-route"></div>
+      </details>
       <h3>とても簡易的な追跡手順</h3>
       <ol>
         <li>上のリンクから、送金先アドレスを OKLink で開く</li>
@@ -73,6 +78,7 @@
 
   <footer>
     <p>※ 公開されているブロックチェーンの記録から機械的に推測した結果です。正確さは保証できません。</p>
+    <p>※ サービス改善のため、調査内容（暗号資産の種類・入力したアドレス・トランザクションID・調査結果）とアクセス元のIPアドレスを記録することがあります。</p>
     <p class="copyright">© 2026 K.S — Released under the <a href="LICENSE">MIT License</a> ｜ <a href="#" id="open-libs">使用ライブラリ</a></p>
   </footer>
 

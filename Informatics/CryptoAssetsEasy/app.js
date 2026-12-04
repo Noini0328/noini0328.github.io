@@ -740,13 +740,29 @@ function esc(s) {
 // OKLink の確認方法ポップアップ
 function openGuide(ctx) {
   if (!ctx) return;
-  const { a, addr, txid, finalAddr } = ctx;
-  const link = (href, text) => `<li><a href="${esc(href)}" target="_blank" rel="noopener">${esc(text)}</a></li>`;
+  const { a, addr, txid, finalAddr, hops } = ctx;
+  const link = (href, text) => `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+
+  // 追跡した道すじを、OKLink のリンクで順番にたどれるようにする
+  const route = (hops || []).length
+    ? `<ol class="route">${hops.map((h, i) => {
+        const isLast = i === hops.length - 1;
+        return `<li><span class="route-step">STEP ${i + 1}</span>`
+          + `${link(oklinkTx(a, h.txid), `送金を見る（${shortHash(h.txid)}）`)}`
+          + `<span class="route-arrow">→</span>`
+          + `${link(oklinkAddr(a, h.to), `${isLast ? 'たどり着いた' : '移動先の'}アドレス（${shortHash(h.to)}）`)}`
+          + `${h.ratio ? `<span class="route-ratio">${esc(ratioText(h))}</span>` : ''}</li>`;
+      }).join('')}</ol>`
+    : '';
+
   $('guide-links').innerHTML = [
-    link(oklinkAddr(a, addr), `送金先アドレスをOKLinkで開く（${shortHash(addr)}）`),
-    link(oklinkTx(a, txid), 'あなたの送金（トランザクション）をOKLinkで開く'),
-    finalAddr && !sameAddr(finalAddr, addr) ? link(oklinkAddr(a, finalAddr), `たどり着いたアドレスをOKLinkで開く（${shortHash(finalAddr)}）`) : '',
+    `<li>${link(oklinkAddr(a, addr), `送金先アドレスをOKLinkで開く（${shortHash(addr)}）`)}</li>`,
+    `<li>${link(oklinkTx(a, txid), 'あなたの送金（トランザクション）をOKLinkで開く')}</li>`,
+    finalAddr && !sameAddr(finalAddr, addr) ? `<li>${link(oklinkAddr(a, finalAddr), `たどり着いたアドレスをOKLinkで開く（${shortHash(finalAddr)}）`)}</li>` : '',
   ].join('');
+  $('guide-route').innerHTML = route;
+  $('guide-route-wrap').hidden = !route;
+  $('guide-route-wrap').open = false;   // いつも閉じた状態で開く
   $('guide').hidden = false;
   $('guide-close').focus();
 }
@@ -773,6 +789,41 @@ function cacheGet(key) {
 }
 function cacheSet(key, result) {
   try { localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), result })); } catch (_) { /* 無視 */ }
+}
+
+/* ---------- 調査ログ（api/log.php がある、または server.py で動かしているときだけ保存される） ---------- */
+
+// 失敗しても画面には何も出さない（GitHub Pages など、保存先がない場合は単に無視される）
+function sendLog(payload) {
+  try {
+    fetch('api/log.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  } catch (_) { /* 無視 */ }
+}
+
+// ログに残すのは、入力値と到達結果だけ（日時・IP はサーバー側で付ける）
+function logPayload(assetKey, addr, txid, result) {
+  const reached = result && (result.status === 'labeled' || result.status === 'hub');
+  const last = reached ? result.hops[result.hops.length - 1] : null;
+  let goalInfo = '';
+  if (reached && result.status === 'labeled') {
+    goalInfo = `${result.source === 'Blockscout' ? 'Blockscout:' : ''}${result.label}`;
+  } else if (reached && result.status === 'hub') {
+    goalInfo = `沢山の資産が集まるところ（約${fmtAmount(result.amount)} ${result.unit}／閾値 ${result.threshold} ${result.unit}）`;
+  }
+  return {
+    asset: assetKey,
+    address: addr,
+    txid,
+    result: !result ? 'エラー' : result.status === 'labeled' ? 'ラベル付きアドレスに到達'
+      : result.status === 'hub' ? '資産が集まるところに到達' : '不明',
+    steps: reached ? result.hops.length : '',
+    goal_address: last?.to || '',
+    goal_info: goalInfo,
+  };
 }
 
 function init() {
@@ -833,10 +884,11 @@ function init() {
         cacheSet(key, result);
       }
       const finalAddr = result.hops[result.hops.length - 1]?.to;
-      guideCtx = { a, addr, txid, finalAddr };
+      guideCtx = { a, addr, txid, finalAddr, hops: result.hops };
 
       if (result.status === 'unknown') {
         showStatus('sorry', `<strong>${esc(SORRY_TITLE)}</strong><div class="check">${checkLink(SORRY_TEXT)}</div>`);
+        sendLog(logPayload(assetKey, addr, txid, result));
         return;
       }
       current = { a, result, txid };
@@ -845,13 +897,15 @@ function init() {
         `<strong>${esc(verdictText(result))}</strong>${cachedNote}<div class="check">${checkLink(CHECK_TEXT)}</div>`);
       draw($('canvas'), a, result);
       $('hops').innerHTML = result.hops.map((h, i) => `
-        <li>STEP ${i + 1}: <a href="${esc(addrUrl(a, h.from))}" target="_blank" rel="noopener">${esc(shortHash(h.from))}</a>
-        → <a href="${esc(addrUrl(a, h.to))}" target="_blank" rel="noopener">${esc(shortHash(h.to))}</a>
+        <li>STEP ${i + 1}: <a href="${esc(oklinkAddr(a, h.from))}" target="_blank" rel="noopener">${esc(shortHash(h.from))}</a>
+        → <a href="${esc(oklinkAddr(a, h.to))}" target="_blank" rel="noopener">${esc(shortHash(h.to))}</a>
         （${esc(h.amountText)} ${esc(fmtUsd(h.usd || 0))}）${h.ratio ? `<strong class="ratio">${esc(ratioText(h))}</strong>` : ''}${esc(hopDetail(h))}
         <a href="${esc(oklinkTx(a, h.txid))}" target="_blank" rel="noopener">OKLinkで見る</a></li>`).join('');
       $('result').hidden = false;
+      sendLog(logPayload(assetKey, addr, txid, result));
     } catch (err) {
       console.error(err);
+      sendLog(logPayload(assetKey, addr, txid, null));
       showStatus('error', esc(err instanceof UserError ? err.message : '予期しないエラーが発生しました。入力内容を確認して、もう一度お試しください。'));
     } finally {
       reportProgress = () => {};
