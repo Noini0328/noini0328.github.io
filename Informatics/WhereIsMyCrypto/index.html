@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>俺の暗号資産、どこ行った？ — Where is my crypto.</title>
+  <meta name="description" content="送金先アドレスとトランザクションIDから、暗号資産の行き先を数ステップ追跡して図にする簡易検索ページ">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="hero">
+    <div class="title-row">
+      <h1><span class="h1-a">俺の暗号資産、</span><span class="h1-b">どこ行った？</span></h1>
+      <svg class="hero-art" viewBox="0 0 220 150" aria-hidden="true" focusable="false">
+        <defs>
+          <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+            <stop offset="0" stop-color="#f7b733" stop-opacity=".35"/>
+            <stop offset="1" stop-color="#f7b733" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <!-- お金がアドレスからアドレスへ移り、行き先が「？」 -->
+        <path class="trail" d="M24 112 C 60 112, 62 62, 98 62 S 140 104, 176 50"/>
+        <circle cx="176" cy="50" r="34" fill="url(#glow)"/>
+        <g class="hop"><circle cx="24" cy="112" r="11"/><text x="24" y="116">₿</text></g>
+        <g class="hop"><circle cx="98" cy="62" r="9"/></g>
+        <g class="hop small"><circle cx="138" cy="86" r="6"/></g>
+        <g class="goal"><circle cx="176" cy="50" r="16"/><text x="176" y="57">?</text></g>
+      </svg>
+    </div>
+    <p class="en">Where is my crypto<span>.</span></p>
+    <p class="lead">送ったトランザクションから、お金の行き先を数ステップ追いかけます。</p>
+  </header>
+
+  <main>
+    <form id="form" autocomplete="off">
+      <label>
+        暗号資産の種類
+        <select id="asset" required></select>
+      </label>
+      <label>
+        送金先アドレス
+        <input id="address" type="text" placeholder="例: bc1q... / 0x..." required spellcheck="false">
+      </label>
+      <label>
+        トランザクションID
+        <input id="txid" type="text" placeholder="送金したときのTXID（ハッシュ）" required spellcheck="false">
+      </label>
+      <button id="go" type="submit">追跡する</button>
+    </form>
+
+    <div class="sub-actions">
+      <label class="file-btn" title="保存した結果のJSONを読み込んで、APIを呼ばずに結果と図を再現します（ページへのドロップでも可）">以前に追跡した結果（JSON）を再現<input id="load-json" type="file" accept=".json,application/json" hidden></label>
+    </div>
+
+    <section id="status" hidden></section>
+
+    <div id="after" class="after" hidden>
+      <button id="dl-json" type="button" class="secondary" title="あとで「JSONから再現」で読み込めます">結果をJSONで保存</button>
+    </div>
+
+    <section id="result" hidden>
+      <canvas id="canvas"></canvas>
+      <div class="actions">
+        <button id="download" type="button">PNGでダウンロード</button>
+      </div>
+      <ol id="hops"></ol>
+    </section>
+  </main>
+
+  <div id="guide" class="overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+      <h2 id="guide-title">OKLinkで自分でも確認してみよう</h2>
+      <ul id="guide-links" class="guide-links"></ul>
+      <details id="guide-route-wrap" class="route-wrap" hidden>
+        <summary>追跡結果の道すじをOKLinkでたどる（STEPごとのリンク）</summary>
+        <p class="route-note">上から順にクリックすると、このページが追跡したルートを OKLink で確認できます。</p>
+        <div id="guide-route"></div>
+      </details>
+      <h3>とても簡易的な追跡手順</h3>
+      <ol>
+        <li>上のリンクから、送金先アドレスを OKLink で開く</li>
+        <li>取引の一覧で、あなたが送った「後」に出ていった取引を探す</li>
+        <li>大きな金額が送られた先のアドレスをクリックして開き、2 をくり返す</li>
+        <li>アドレスに「Binance」などの名前（ラベル）が付いていたら、そこが行き先の目安</li>
+      </ol>
+      <p class="guide-more">詳しくはググったりAIに聞いてみよう！</p>
+      <button id="guide-close" type="button">閉じる</button>
+    </div>
+  </div>
+
+  <div id="terms-modal" class="overlay info-modal" hidden>
+    <div class="modal terms" role="dialog" aria-modal="true" aria-labelledby="terms-modal-title">
+      <h2 id="terms-modal-title">利用規約</h2>
+      <div class="terms-body" tabindex="0">
+        <h3>本サイトについて</h3>
+        <p>本サイトは、学術機関に所属する研究員の個人運営サイトであり、機関公式サイトではありません。</p>
+        <p>本サイトでは、調査のたびに次の情報を記録します：日時、接続元IPアドレス、入力された暗号資産の種類・アドレス・トランザクションID、追跡結果。</p>
+        <p>これらの情報は、研究のために分析し、個人を特定できる情報に配慮した上で、学会発表・論文などで利用することがあります。</p>
+        <p>本サイトを利用した時点で、上記の情報の記録と研究目的での利用に同意したものとみなします。</p>
+        <p>同意いただけない場合は、本サイトを利用しないでください。</p>
+        <h3>免責事項</h3>
+        <p>本サイトの表示内容は、公開されているブロックチェーンの記録から機械的に推測したものであり、その正確性・完全性・有用性を保証するものではありません。</p>
+        <p>本サイトの利用、または表示内容にもとづく判断・行動によって生じたいかなる損害・トラブルについても、作成者および運営者は一切の責任を負いません。</p>
+        <p>ご利用は自己責任でお願いします。</p>
+      </div>
+      <div class="dfoot"><button type="button" data-close>閉じる</button></div>
+    </div>
+  </div>
+
+  <div id="libs" class="overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="libs-title">
+      <h2 id="libs-title">使用ライブラリとライセンス</h2>
+      <p>「俺の暗号資産、どこ行った？」本体は MIT License です。外部の JavaScript ライブラリは使用していません（HTML / CSS / JavaScript と Canvas API のみ）。ブロックチェーンのデータは、次の公開APIからブラウザで直接取得しています。</p>
+      <div class="lic-item">
+        <div class="lic-name">俺の暗号資産、どこ行った？ <span>（本体）</span></div>
+        <div class="lic-meta">Copyright (c) 2026 Sakai@Kanagawa ／ MIT License</div>
+        <details><summary>ライセンス全文を表示</summary><pre id="lic-self-view"></pre></details>
+      </div>
+      <div class="lic-item">
+        <div class="lic-name">mempool.space API <span>（Bitcoin）</span></div>
+        <div class="lic-meta">外部の公開API（ライブラリの組み込みなし） ／ https://mempool.space/docs/api</div>
+      </div>
+      <div class="lic-item">
+        <div class="lic-name">Blockstream Esplora API <span>（Bitcoin・予備）</span></div>
+        <div class="lic-meta">外部の公開API（ライブラリの組み込みなし） ／ https://github.com/Blockstream/esplora/blob/master/API.md</div>
+      </div>
+      <div class="lic-item">
+        <div class="lic-name">Blockscout API <span>（Ethereum・ERC-20 トークン、アドレスのラベル）</span></div>
+        <div class="lic-meta">外部の公開API（ライブラリの組み込みなし） ／ https://docs.blockscout.com/</div>
+      </div>
+      <p class="lic-note">各APIの利用規約・回数制限に従って利用しています。確認用リンク先の OKLink（https://www.oklink.com/）は外部サイトです。</p>
+      <div class="dfoot"><button id="libs-close" type="button">閉じる</button></div>
+    </div>
+  </div>
+
+<script type="text/plain" id="lic-self">
+MIT License
+
+Copyright (c) 2026 Sakai@Kanagawa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+</script>
+
+  <footer>
+    <p class="use-note">ご利用の前に<a href="#" data-open="terms-modal">利用規約</a>をご確認ください。</p>
+    <p class="copyright">© 2026 Sakai@Kanagawa — Released under the MIT License ｜ <a href="#" id="open-libs">使用ライブラリ</a></p>
+  </footer>
+
+  <script src="info.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

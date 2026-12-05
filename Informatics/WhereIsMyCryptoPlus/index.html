@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>俺の暗号資産、どこ行った？ Plus — Where is my crypto.</title>
+  <meta name="description" content="送金先アドレスとトランザクションIDから、分岐・合流・ミキシングを含む資金の流れを最大50ステップ追跡して図にする">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="hero">
+    <div class="title-row">
+      <h1><span class="h1-a">俺の暗号資産、</span><span class="h1-b">どこ行った？</span><span class="plus">Plus</span></h1>
+      <svg class="hero-art" viewBox="0 0 220 150" aria-hidden="true" focusable="false">
+        <defs>
+          <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+            <stop offset="0" stop-color="#f7b733" stop-opacity=".35"/>
+            <stop offset="1" stop-color="#f7b733" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <!-- お金がアドレスからアドレスへ移り、行き先が「？」 -->
+        <path class="trail" d="M24 112 C 60 112, 62 62, 98 62 S 140 104, 176 50"/>
+        <circle cx="176" cy="50" r="34" fill="url(#glow)"/>
+        <g class="hop"><circle cx="24" cy="112" r="11"/><text x="24" y="116">₿</text></g>
+        <g class="hop"><circle cx="98" cy="62" r="9"/></g>
+        <g class="hop small"><circle cx="138" cy="86" r="6"/></g>
+        <g class="goal"><circle cx="176" cy="50" r="16"/><text x="176" y="57">?</text></g>
+      </svg>
+    </div>
+    <p class="en">Where is my crypto<span>.</span></p>
+    <p class="lead">分岐・合流・スワップ・ミキシングを含む資金の流れを、最大50ステップまで追跡します。無料の公開APIを使うため、上限に達したら途中結果を出し、あとから続きを再開できます。</p>
+  </header>
+
+  <main>
+    <form id="form" autocomplete="off">
+      <div class="row">
+        <label class="w-asset">
+          暗号資産
+          <select id="asset">
+            <option value="eth">Ethereum（ETH・ERC-20）</option>
+            <option value="btc">Bitcoin（BTC）</option>
+          </select>
+        </label>
+        <label class="w-grow">
+          送金先アドレス
+          <input id="address" type="text" placeholder="0x... / bc1q..." required spellcheck="false">
+        </label>
+      </div>
+      <label>
+        トランザクションID
+        <input id="txid" type="text" placeholder="送金のトランザクションハッシュ" required spellcheck="false">
+      </label>
+      <div class="actions">
+        <button id="stop" type="button" class="secondary" hidden>中止して結果を見る</button>
+        <button id="go" type="submit">追跡開始</button>
+      </div>
+    </form>
+
+    <div class="sub-actions">
+      <label class="file-btn" title="保存した結果のJSONを読み込んで、APIを呼ばずに図と内訳を再現します（ページへのドロップでも可）">以前に追跡した結果（JSON）を再現<input id="load-json" type="file" accept=".json,application/json" hidden></label>
+      <button id="settings-btn" type="button" class="icon-btn" aria-label="設定" title="設定（最大ステップ・分岐の最小割合）"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+    </div>
+
+    <section id="resume" class="resume" hidden></section>
+
+    <section id="progress" hidden>
+      <div class="prog-head">
+        <strong id="prog-title">追跡中…</strong>
+        <span id="prog-meta"></span>
+      </div>
+      <div class="bar"><div id="prog-bar"></div></div>
+      <ol id="log"></ol>
+    </section>
+
+    <section id="error" class="error" hidden></section>
+
+    <section id="result" hidden>
+      <div id="verdict"></div>
+
+      <h2>行き先の内訳</h2>
+      <table id="summary" class="summary">
+        <thead><tr><th>行き先</th><th class="num">金額</th><th class="num">割合</th><th class="barcol"></th></tr></thead>
+        <tbody></tbody>
+      </table>
+
+      <div class="graph-head">
+        <h2>資金の流れ</h2>
+        <div class="graph-tools">
+          <span class="legend">
+            <i class="lg main"></i>主要ルート
+            <i class="lg exchange"></i>取引所
+            <i class="lg mixer"></i>ミキシング
+            <i class="lg bridge"></i>ブリッジ・コントラクト
+            <i class="lg hub"></i>大口・高頻度
+            <i class="lg other"></i>残留・少額・未追跡
+          </span>
+          <select id="zoom" aria-label="表示倍率">
+            <option value="0.5">50%</option>
+            <option value="0.75">75%</option>
+            <option value="1" selected>100%</option>
+          </select>
+          <button id="dl-png" type="button" class="secondary">PNG</button>
+          <button id="dl-csv" type="button" class="secondary">CSV</button>
+          <button id="dl-json" type="button" class="secondary" title="この結果を保存（あとで「JSONから再現」で読み込めます）">JSON</button>
+        </div>
+      </div>
+      <div id="graph-wrap"><div id="graph"></div></div>
+      <p class="graph-note">連続する中継アドレス（ほぼ全額がそのまま通過）は「中継 ×n」にまとめて表示しています。</p>
+
+      <details class="nodes-wrap">
+        <summary>アドレス一覧（<span id="node-count">0</span>件）</summary>
+        <table id="nodes" class="nodes">
+          <thead><tr><th>種別</th><th>アドレス／名前</th><th class="num">流入額</th><th>リンク</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </details>
+    </section>
+  </main>
+
+  <div id="settings" class="overlay" hidden>
+    <div class="modal set-modal" role="dialog" aria-modal="true" aria-labelledby="set-title">
+      <h2 id="set-title">設定</h2>
+      <form id="pw-form" autocomplete="off">
+        <p>最大ステップと分岐の最小割合を変えるには、パスワードを入力してください。</p>
+        <input id="pw-input" type="password" autocomplete="off" aria-label="パスワード" maxlength="200">
+        <p id="pw-msg" class="pw-msg" role="alert"></p>
+        <div class="dfoot"><button type="button" class="secondary" data-set-close>キャンセル</button> <button type="submit" id="pw-ok">確認</button></div>
+      </form>
+      <form id="set-form" autocomplete="off" hidden>
+        <label>最大ステップ（5〜80）<input id="maxSteps" type="number" min="5" max="80" step="1"></label>
+        <label>分岐の最小割合（1〜30%）<input id="branchPct" type="number" min="1" max="30" step="0.5"></label>
+        <p class="set-note">既定は 50ステップ・15% です。変更はこのタブを閉じるまで有効です。</p>
+        <div class="dfoot"><button type="button" id="set-reset" class="secondary">既定に戻す</button> <button type="submit">保存</button></div>
+      </form>
+    </div>
+  </div>
+
+  <div id="terms-modal" class="overlay info-modal" hidden>
+    <div class="modal terms" role="dialog" aria-modal="true" aria-labelledby="terms-modal-title">
+      <h2 id="terms-modal-title">利用規約</h2>
+      <div class="terms-body" tabindex="0">
+        <h3>本サイトについて</h3>
+        <p>本サイトは、学術機関に所属する研究員の個人運営サイトであり、機関公式サイトではありません。</p>
+        <p>本サイトでは、調査のたびに次の情報を記録します：日時、接続元IPアドレス、入力された暗号資産の種類・アドレス・トランザクションID、追跡結果。</p>
+        <p>これらの情報は、研究のために分析し、個人を特定できる情報に配慮した上で、学会発表・論文などで利用することがあります。</p>
+        <p>本サイトを利用した時点で、上記の情報の記録と研究目的での利用に同意したものとみなします。</p>
+        <p>同意いただけない場合は、本サイトを利用しないでください。</p>
+        <h3>免責事項</h3>
+        <p>本サイトの表示内容は、公開されているブロックチェーンの記録から機械的に推測したものであり、その正確性・完全性・有用性を保証するものではありません。</p>
+        <p>本サイトの利用、または表示内容にもとづく判断・行動によって生じたいかなる損害・トラブルについても、作成者および運営者は一切の責任を負いません。</p>
+        <p>ご利用は自己責任でお願いします。</p>
+      </div>
+      <div class="dfoot"><button type="button" data-close>閉じる</button></div>
+    </div>
+  </div>
+
+  <div id="libs" class="overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="libs-title">
+      <h2 id="libs-title">使用ライブラリとライセンス</h2>
+      <p>Where is my crypto — Plus 本体は MIT License です。外部の JavaScript ライブラリは使用していません（HTML / CSS / JavaScript / SVG / Canvas のみ）。ブロックチェーンのデータは次の公開APIから取得しています。</p>
+      <div class="lic-item">
+        <div class="lic-name">Where is my crypto — Plus <span>（本体）</span></div>
+        <div class="lic-meta">Copyright (c) 2026 Sakai@Kanagawa ／ MIT License</div>
+        <details><summary>ライセンス全文を表示</summary><pre id="lic-self-view"></pre></details>
+      </div>
+      <div class="lic-item">
+        <div class="lic-name">Blockscout API <span>（Ethereum・ERC-20、アドレスのラベル）</span></div>
+        <div class="lic-meta">外部API（ライブラリの組み込みなし） ／ https://docs.blockscout.com/</div>
+      </div>
+      <div class="lic-item">
+        <div class="lic-name">mempool.space API <span>（Bitcoin）</span></div>
+        <div class="lic-meta">外部API（ライブラリの組み込みなし） ／ https://mempool.space/docs/api</div>
+      </div>
+      <div class="lic-item">
+        <div class="lic-name">Blockstream Esplora API <span>（Bitcoin・予備）</span></div>
+        <div class="lic-meta">外部API（ライブラリの組み込みなし） ／ https://github.com/Blockstream/esplora/blob/master/API.md</div>
+      </div>
+      <p class="lic-note">APIキーは使わず、各APIの無料の公開エンドポイントを利用者のブラウザから直接、間隔をあけて呼んでいます。回数上限に達したときは途中結果を表示し、時間をおいて続きから再開できます。</p>
+      <div class="dfoot"><button id="libs-close" type="button">閉じる</button></div>
+    </div>
+  </div>
+
+<script type="text/plain" id="lic-self">
+MIT License
+
+Copyright (c) 2026 Sakai@Kanagawa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+</script>
+
+  <footer>
+    <p class="use-note">ご利用の前に<a href="#" data-open="terms-modal">利用規約</a>をご確認ください。</p>
+    <p class="copyright">© 2026 Sakai@Kanagawa — Released under the MIT License ｜ <a href="#" id="open-libs">使用ライブラリ</a></p>
+  </footer>
+
+  <script src="engine.js"></script>
+  <script src="info.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

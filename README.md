@@ -22,7 +22,10 @@
 
 ### 暗号資産
 
-[暗号資産の動きを簡易に可視化](https://noini0328.github.io/Informatics/CryptoAssetsEasy/index.html)
+[俺の暗号資産どこいった？](https://noini0328.github.io/Informatics/WhereIsMyCrypto/index.html)
+
+
+[俺の暗号資産どこいった？Plus](https://noini0328.github.io/Informatics/WhereIsMyCryptoPlus/index.html)
 
 
 ### kd-tree(KDツリー）

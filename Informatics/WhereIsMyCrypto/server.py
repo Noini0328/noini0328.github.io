@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""俺の暗号資産、どこ行った？ — 簡易サーバー（調査ログの保存つき）
+
+使い方:
+    python3 server.py                       # http://127.0.0.1:8000/ で起動（自分のPCからだけ）
+    python3 server.py 8080                  # ポートを指定
+    python3 server.py --host 0.0.0.0        # 他の端末からもアクセスできるようにする（サーバー設置用）
+    python3 server.py --no-open             # ブラウザを自動で開かない
+    python3 server.py --trust-proxy         # nginx などの後ろに置くとき（X-Forwarded-For のIPを記録）
+    python3 server.py --no-log              # ログを保存しない
+    python3 server.py --log-dir /var/oreno  # ログの保存先を変える（既定: このフォルダの logs/）
+
+ローカル試験用です（本番はレンタルサーバーに api/log.php ごと置きます）。
+api/log.php と同じ形式で logs/log.csv に1行ずつ記録します（無い値は "-"）:
+    日時(unixtime), 接続元IP, 暗号資産, 送金先アドレス, トランザクションID,
+    到達結果, 到達STEP数, 到達先アドレス, 到達先情報
+あわせて、調査結果の詳細を logs/json/<日時(unixtime)>.json に保存します。
+
+Python 3.7 以上・標準ライブラリのみで動きます。Ctrl+C で停止。
+"""
+
+import argparse
+import csv
+import io
+import time
+import functools
+import http.server
+import json
+import os
+import re
+import sys
+import threading
+import webbrowser
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MAX_BODY = 4 * 1024 * 1024        # 受け付けるログの最大サイズ（詳細JSON込み）
+HEADER = ["日時(unixtime)", "接続元IP", "暗号資産", "送金先アドレス", "トランザクションID",
+          "到達結果", "到達STEP数", "到達先アドレス", "到達先情報"]
+
+CONFIG = {"log_dir": os.path.join(HERE, "logs"), "logging": True, "trust_proxy": False}
+LOCK = threading.Lock()
+
+# 外から見えてはいけないパス（ログ・サーバー本体・隠しファイル）
+BLOCKED = re.compile(r"^/(logs(/|$)|api(/|$)|server\.py$|README\.md$|\.)", re.I)
+
+
+def cell(value, n=200):
+    """ブラウザから来た値は信用しない：文字列化・改行除去・長さ制限・空なら "-"（api/log.php と同じ）"""
+    if value is None or isinstance(value, (dict, list)):
+        return "-"
+    text = " ".join(str(value).split())[:n]
+    if text == "":
+        return "-"
+    if text != "-" and text[0] in "=+-@":
+        text = "'" + text   # 表計算ソフトで数式として動かないように
+    return text
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    # .js などを正しい Content-Type で返す
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        ".js": "text/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".html": "text/html; charset=utf-8",
+        "": "text/plain; charset=utf-8",  # LICENSE など拡張子なし
+    }
+
+    def end_headers(self):
+        # 編集してすぐ確認できるようにキャッシュさせない
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def _blocked(self):
+        path = self.path.split("?", 1)[0]
+        return bool(BLOCKED.match(path))
+
+    def do_GET(self):
+        if self._blocked():
+            self.send_error(404)
+            return
+        super().do_GET()
+
+    def do_HEAD(self):
+        if self._blocked():
+            self.send_error(404)
+            return
+        super().do_HEAD()
+
+    def client_ip(self):
+        if CONFIG["trust_proxy"]:
+            fwd = self.headers.get("X-Forwarded-For", "")
+            if fwd:
+                return fwd.split(",")[0].strip()[:64]
+            real = self.headers.get("X-Real-IP", "")
+            if real:
+                return real.strip()[:64]
+        return self.client_address[0]
+
+    def _json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        # レンタルサーバー用の api/log.php と同じ場所で受け付ける
+        if not path.endswith("/api/log.php"):
+            self.send_error(404)
+            return
+        if not CONFIG["logging"]:
+            self._json(200, {"ok": True, "logging": False})
+            return
+
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > MAX_BODY:
+            self._json(413, {"ok": False, "error": "too large"})
+            return
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+        except Exception:
+            self._json(400, {"ok": False, "error": "bad json"})
+            return
+
+        now = int(time.time())
+        row = [
+            now,
+            cell(self.client_ip(), 64),
+            cell(data.get("asset"), 20),
+            cell(data.get("address"), 120),
+            cell(data.get("txid"), 120),
+            cell(data.get("result"), 40),
+            cell(data.get("steps"), 4),
+            cell(data.get("goal_address"), 120),
+            cell(data.get("goal_info"), 200),
+        ]
+        os.makedirs(CONFIG["log_dir"], exist_ok=True)
+        path_csv = os.path.join(CONFIG["log_dir"], "log.csv")
+        with LOCK:
+            new_file = not os.path.exists(path_csv) or os.path.getsize(path_csv) == 0
+            buf = io.StringIO()
+            writer = csv.writer(buf, lineterminator="\n")
+            if new_file:
+                writer.writerow(HEADER)
+            writer.writerow(row)
+            with open(path_csv, "a", encoding="utf-8-sig" if new_file else "utf-8", newline="") as f:
+                f.write(buf.getvalue())
+
+            # 詳細JSON（CSVの行と同じ unixtime の名前で保存）— api/log.php と同じ
+            json_name = None
+            rj = data.get("result_json")
+            if isinstance(rj, dict) and rj.get("format") in ("where-is-my-crypto", "where-is-my-crypto-plus"):
+                jdir = os.path.join(CONFIG["log_dir"], "json")
+                os.makedirs(jdir, exist_ok=True)
+                rj["savedAt"] = now
+                rj["ip"] = self.client_ip()
+                name = f"{now}.json"
+                i = 2
+                while os.path.exists(os.path.join(jdir, name)) and i < 1000:
+                    name = f"{now}-{i}.json"
+                    i += 1
+                with open(os.path.join(jdir, name), "w", encoding="utf-8") as f:
+                    json.dump(rj, f, ensure_ascii=False)
+                json_name = name
+
+        self._json(200, {"ok": True, "time": now, "json": json_name})
+
+
+def main():
+    parser = argparse.ArgumentParser(description="俺の暗号資産、どこ行った？ 簡易サーバー")
+    parser.add_argument("port", nargs="?", type=int, default=8000, help="ポート番号（既定: 8000）")
+    parser.add_argument("--host", default="127.0.0.1", help="待ち受けるアドレス（既定: 127.0.0.1。サーバー設置時は 0.0.0.0）")
+    parser.add_argument("--no-open", action="store_true", help="ブラウザを自動で開かない")
+    parser.add_argument("--no-log", action="store_true", help="調査ログを保存しない")
+    parser.add_argument("--log-dir", default=CONFIG["log_dir"], help="ログの保存先（既定: このフォルダの logs/）")
+    parser.add_argument("--trust-proxy", action="store_true", help="X-Forwarded-For のIPを記録する（リバースプロキシの後ろに置くとき）")
+    args = parser.parse_args()
+
+    CONFIG.update(log_dir=os.path.abspath(args.log_dir), logging=not args.no_log, trust_proxy=args.trust_proxy)
+
+    handler = functools.partial(Handler, directory=HERE)
+    try:
+        httpd = http.server.ThreadingHTTPServer((args.host, args.port), handler)
+    except OSError as e:
+        sys.exit(f"ポート {args.port} を使えませんでした（{e}）。別の番号を指定してください: python3 server.py 8080")
+
+    shown = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
+    url = f"http://{shown}:{args.port}/"
+    print(f"俺の暗号資産、どこ行った？ → {url}")
+    print(f"調査ログ: {CONFIG['log_dir'] if CONFIG['logging'] else '保存しない'}")
+    print("停止するには Ctrl+C")
+    if not args.no_open:
+        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n停止しました")
+    finally:
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()

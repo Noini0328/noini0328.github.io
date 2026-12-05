@@ -614,7 +614,7 @@ function drawLeaf(ctx, x, y, w) {
   half([[1, 0], [0.5, 0.3], [0.5, 1], [1, 0.7]], '#00a040');
 }
 
-function draw(canvas, a, result) {
+function draw(canvas, a, result, when = Date.now()) {
   const W = 1000, PAD = 50, NODE_H = 96, GAP = 120, HEAD = 190, FOOT = 80;
   const nodes = [result.hops[0].from, ...result.hops.map((h) => h.to)];
   const H = HEAD + nodes.length * NODE_H + (nodes.length - 1) * GAP + FOOT;
@@ -637,7 +637,7 @@ function draw(canvas, a, result) {
   ctx.fillText('どこ行った？', PAD + tw, 62);
   ctx.fillStyle = C.muted;
   ctx.font = `16px ${FONT}`;
-  ctx.fillText(`${a.label}　／　調査日時 ${fmtTime(Date.now())}`, PAD, 96);
+  ctx.fillText(`${a.label}　／　調査日時 ${fmtTime(when)}`, PAD, 96);
 
   const endColor = result.status === 'hub' ? C.hub : C.ok;
   ctx.fillStyle = endColor;
@@ -794,18 +794,66 @@ function cacheSet(key, result) {
 /* ---------- 調査ログ（api/log.php がある、または server.py で動かしているときだけ保存される） ---------- */
 
 // 失敗しても画面には何も出さない（GitHub Pages など、保存先がない場合は単に無視される）
-function sendLog(payload) {
+// 保存できたときは、サーバーが付けた日時（unixtime）を返す
+async function sendLog(payload) {
   try {
-    fetch('api/log.php', {
+    const res = await fetch('api/log.php', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    }).catch(() => {});
-  } catch (_) { /* 無視 */ }
+    });
+    if (!res.ok) return null;
+    const j = await res.json();
+    return j?.ok && j.time ? Number(j.time) : null;
+  } catch (_) { return null; }
+}
+
+/* ---------- 結果のJSON（ログ保存・ダウンロード・再現に共通） ---------- */
+
+const JSON_FORMAT = 'where-is-my-crypto';
+
+function buildExport(assetKey, addr, txid, result, error = '', when = Date.now()) {
+  return {
+    format: JSON_FORMAT,
+    version: 1,
+    savedAt: Math.floor(when / 1000),   // unixtime（秒）
+    input: { asset: assetKey, addr, txid },
+    error,
+    result: result || null,
+  };
+}
+
+// 読み込むファイルは誰が作ったか分からないので、型・長さ・種類をすべて確かめてから使う
+function sanitizeExport(o) {
+  const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+  const str = (v, n = 200) => (v == null ? '' : String(v).slice(0, n));
+  if (!o || typeof o !== 'object' || o.format !== JSON_FORMAT) {
+    throw new UserError(o && o.format === 'where-is-my-crypto-plus'
+      ? 'これは Plus 版のJSONです。Where is my crypto — Plus のページで読み込んでください。'
+      : 'このページで保存したJSONではありません。');
+  }
+  const assetKey = ASSETS[o.input?.asset] ? o.input.asset : null;
+  if (!assetKey) throw new UserError('JSONの暗号資産の種類が正しくありません。');
+  const r0 = o.result;
+  if (!r0 || typeof r0 !== 'object') throw new UserError('このJSONには調査結果が入っていません（エラーで終わった調査の記録です）。');
+  const hops = (Array.isArray(r0.hops) ? r0.hops : []).slice(0, 30).map((h) => ({
+    from: str(h?.from, 120), to: str(h?.to, 120), txid: str(h?.txid, 120), time: num(h?.time) || null,
+    amountText: str(h?.amountText, 120), usd: num(h?.usd), count: num(h?.count), swapped: !!h?.swapped,
+    ratio: num(h?.ratio) || null,
+    merge: h?.merge && typeof h.merge === 'object' ? { text: str(h.merge.text, 60), count: num(h.merge.count) } : null,
+  })).filter((h) => h.from && h.to);
+  if (!hops.length) throw new UserError('JSONの中身が正しくありません。');
+  const result = {
+    status: ['labeled', 'hub', 'unknown'].includes(r0.status) ? r0.status : 'unknown',
+    source: str(r0.source, 40), label: str(r0.label, 120),
+    amount: num(r0.amount), threshold: num(r0.threshold), unit: str(r0.unit, 10),
+    reason: str(r0.reason, 20), hops,
+  };
+  return { assetKey, addr: str(o.input?.addr, 120), txid: str(o.input?.txid, 120), result, savedAt: num(o.savedAt) };
 }
 
 // ログに残すのは、入力値と到達結果だけ（日時・IP はサーバー側で付ける）
-function logPayload(assetKey, addr, txid, result) {
+function logPayload(assetKey, addr, txid, result, exportObj) {
   const reached = result && (result.status === 'labeled' || result.status === 'hub');
   const last = reached ? result.hops[result.hops.length - 1] : null;
   let goalInfo = '';
@@ -823,6 +871,7 @@ function logPayload(assetKey, addr, txid, result) {
     steps: reached ? result.hops.length : '',
     goal_address: last?.to || '',
     goal_info: goalInfo,
+    result_json: exportObj,
   };
 }
 
@@ -857,6 +906,75 @@ function init() {
     cooldownTimer = setInterval(tick, 1000);
   }
 
+  // 結果の表示（調べた結果・保存したJSONからの再現で共通）
+  function renderResult(assetKey, addr, txid, result, note, when, exportObj) {
+    const a = ASSETS[assetKey];
+    const finalAddr = result.hops[result.hops.length - 1]?.to;
+    guideCtx = { a, addr, txid, finalAddr, hops: result.hops };
+    current = { a, result, txid, exportObj, logTime: null };
+    const noteHtml = note ? `<small>${esc(note)}</small>` : '';
+    $('after').hidden = false;
+    if (result.status === 'unknown') {
+      $('result').hidden = true;
+      showStatus('sorry', `<strong>${esc(SORRY_TITLE)}</strong>${noteHtml}<div class="check">${checkLink(SORRY_TEXT)}</div>`);
+      return;
+    }
+    showStatus(result.status === 'hub' ? 'hub' : 'ok',
+      `<strong>${esc(verdictText(result))}</strong>${noteHtml}<div class="check">${checkLink(CHECK_TEXT)}</div>`);
+    draw($('canvas'), a, result, when);
+    $('hops').innerHTML = result.hops.map((h, i) => `
+      <li>STEP ${i + 1}: <a href="${esc(oklinkAddr(a, h.from))}" target="_blank" rel="noopener">${esc(shortHash(h.from))}</a>
+      → <a href="${esc(oklinkAddr(a, h.to))}" target="_blank" rel="noopener">${esc(shortHash(h.to))}</a>
+      （${esc(h.amountText)} ${esc(fmtUsd(h.usd || 0))}）${h.ratio ? `<strong class="ratio">${esc(ratioText(h))}</strong>` : ''}${esc(hopDetail(h))}
+      <a href="${esc(oklinkTx(a, h.txid))}" target="_blank" rel="noopener">OKLinkで見る</a></li>`).join('');
+    $('result').hidden = false;
+  }
+
+  // 保存したJSONから再現（APIは呼ばない）
+  async function loadJsonFile(file) {
+    if (!file) return;
+    try {
+      if (file.size > 5 * 1024 * 1024) throw new UserError('ファイルが大きすぎます（5MBまで）。');
+      let obj;
+      try { obj = JSON.parse(await file.text()); } catch (_) { throw new UserError('JSONとして読み込めませんでした。'); }
+      const d = sanitizeExport(obj);
+      $('asset').value = d.assetKey;
+      $('address').value = d.addr;
+      $('txid').value = d.txid;
+      const when = (d.savedAt || Date.now() / 1000) * 1000;
+      renderResult(d.assetKey, d.addr, d.txid, d.result, `※ 保存データから再現しています（${fmtTime(when)} の調査・APIは呼んでいません）`, when, { ...obj, savedAt: d.savedAt });
+      current.logTime = d.savedAt;
+    } catch (err) {
+      $('result').hidden = true;
+      $('after').hidden = true;
+      showStatus('error', esc(err instanceof UserError ? err.message : 'JSONを読み込めませんでした。'));
+    }
+  }
+
+  function downloadJson() {
+    if (!current?.exportObj) return;
+    const t = current.logTime || current.exportObj.savedAt;
+    const blob = new Blob([JSON.stringify({ ...current.exportObj, savedAt: t }, null, 1)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `where-is-my-crypto-${t}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  $('dl-json').addEventListener('click', downloadJson);
+  $('load-json').addEventListener('change', (e) => { loadJsonFile(e.target.files[0]); e.target.value = ''; });
+  document.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
+  document.addEventListener('drop', (e) => {
+    const f = e.dataTransfer?.files?.[0];
+    if (!f) return;
+    e.preventDefault();
+    if (/\.json$/i.test(f.name) || f.type === 'application/json') loadJsonFile(f);
+  });
+
   $('form').addEventListener('submit', async (e) => {
     e.preventDefault();
     if ($('go').disabled) return;
@@ -867,6 +985,7 @@ function init() {
     if (a.kind === 'utxo') txid = txid.replace(/^0x/i, '').toLowerCase();
 
     $('result').hidden = true;
+    $('after').hidden = true;
     $('go').disabled = true;
     const key = cacheKey(assetKey, addr, txid);
     const cached = cacheGet(key);
@@ -883,29 +1002,18 @@ function init() {
         result = await trace(a, addr, txid);
         cacheSet(key, result);
       }
-      const finalAddr = result.hops[result.hops.length - 1]?.to;
-      guideCtx = { a, addr, txid, finalAddr, hops: result.hops };
-
-      if (result.status === 'unknown') {
-        showStatus('sorry', `<strong>${esc(SORRY_TITLE)}</strong><div class="check">${checkLink(SORRY_TEXT)}</div>`);
-        sendLog(logPayload(assetKey, addr, txid, result));
-        return;
-      }
-      current = { a, result, txid };
-      const cachedNote = cached ? `<small>※ ${fmtTime(cached.savedAt)} に調べた結果を表示しています（30分間は再利用します）</small>` : '';
-      showStatus(result.status === 'hub' ? 'hub' : 'ok',
-        `<strong>${esc(verdictText(result))}</strong>${cachedNote}<div class="check">${checkLink(CHECK_TEXT)}</div>`);
-      draw($('canvas'), a, result);
-      $('hops').innerHTML = result.hops.map((h, i) => `
-        <li>STEP ${i + 1}: <a href="${esc(oklinkAddr(a, h.from))}" target="_blank" rel="noopener">${esc(shortHash(h.from))}</a>
-        → <a href="${esc(oklinkAddr(a, h.to))}" target="_blank" rel="noopener">${esc(shortHash(h.to))}</a>
-        （${esc(h.amountText)} ${esc(fmtUsd(h.usd || 0))}）${h.ratio ? `<strong class="ratio">${esc(ratioText(h))}</strong>` : ''}${esc(hopDetail(h))}
-        <a href="${esc(oklinkTx(a, h.txid))}" target="_blank" rel="noopener">OKLinkで見る</a></li>`).join('');
-      $('result').hidden = false;
-      sendLog(logPayload(assetKey, addr, txid, result));
+      const exportObj = buildExport(assetKey, addr, txid, result);
+      const note = cached ? `※ ${fmtTime(cached.savedAt)} に調べた結果を表示しています（30分間は再利用します）` : '';
+      renderResult(assetKey, addr, txid, result, note, Date.now(), exportObj);
+      sendLog(logPayload(assetKey, addr, txid, result, exportObj)).then((t) => {
+        if (t && current && current.exportObj === exportObj) current.logTime = t;
+      });
     } catch (err) {
       console.error(err);
-      sendLog(logPayload(assetKey, addr, txid, null));
+      const msg = err instanceof UserError ? err.message : String(err);
+      sendLog(logPayload(assetKey, addr, txid, null, buildExport(assetKey, addr, txid, null, msg)));
+      current = null;
+      $('after').hidden = true;
       showStatus('error', esc(err instanceof UserError ? err.message : '予期しないエラーが発生しました。入力内容を確認して、もう一度お試しください。'));
     } finally {
       reportProgress = () => {};
@@ -925,6 +1033,7 @@ function init() {
   const closeLibs = () => { $('libs').hidden = true; };
   $('open-libs').addEventListener('click', (e) => {
     e.preventDefault();
+    $('lic-self-view').textContent = ($('lic-self') || {}).textContent?.trim() || '';
     $('libs').hidden = false;
     $('libs-close').focus();
   });

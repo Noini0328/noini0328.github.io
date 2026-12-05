@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""俺の暗号資産、どこ行った？ — 簡易サーバー（調査ログの保存つき）
+"""Where is my crypto — Plus  ローカル試験用サーバー（ログ保存つき）
 
 使い方:
     python3 server.py                       # http://127.0.0.1:8000/ で起動（自分のPCからだけ）
@@ -10,7 +10,8 @@
     python3 server.py --no-log              # ログを保存しない
     python3 server.py --log-dir /var/oreno  # ログの保存先を変える（既定: このフォルダの logs/）
 
-ローカル試験用です（本番はレンタルサーバーに api/log.php ごと置きます）。
+ローカル試験用です（本番はレンタルサーバーにそのまま置きます）。
+ブロックチェーンのAPIは、ページ（ブラウザ）から直接呼びます。APIキーは使いません。
 api/log.php と同じ形式で logs/log.csv に1行ずつ記録します（無い値は "-"）:
     日時(unixtime), 接続元IP, 暗号資産, 送金先アドレス, トランザクションID,
     到達結果, 到達STEP数, 到達先アドレス, 到達先情報
@@ -19,6 +20,8 @@ Python 3.7 以上・標準ライブラリのみで動きます。Ctrl+C で停�
 """
 
 import argparse
+import hashlib
+import hmac
 import csv
 import io
 import time
@@ -32,7 +35,7 @@ import threading
 import webbrowser
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MAX_BODY = 16 * 1024               # 受け付けるログの最大サイズ（入力値と結果だけ）
+MAX_BODY = 4 * 1024 * 1024        # 受け付けるログの最大サイズ（詳細JSON込み）
 HEADER = ["日時(unixtime)", "接続元IP", "暗号資産", "送金先アドレス", "トランザクションID",
           "到達結果", "到達STEP数", "到達先アドレス", "到達先情報"]
 
@@ -104,8 +107,50 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # ---- api/settings.php と同じ：設定変更パスワードの確認 ----
+    AUTH_FAILS = {}
+
+    def settings_auth(self):
+        try:
+            src = open(os.path.join(HERE, "api", "settings_auth.php"), encoding="utf-8").read()
+            salt = re.search(r"'salt'\s*=>\s*'([0-9a-f]+)'", src).group(1)
+            digest = re.search(r"'hash'\s*=>\s*'([0-9a-f]+)'", src).group(1)
+            iters = int(re.search(r"'iterations'\s*=>\s*(\d+)", src).group(1))
+        except Exception:
+            self._json(503, {"ok": False, "error": "not configured"})
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 2048:
+            self._json(400, {"ok": False})
+            return
+        try:
+            pw = json.loads(self.rfile.read(length).decode("utf-8")).get("password", "")
+        except Exception:
+            pw = ""
+        if not isinstance(pw, str) or not pw or len(pw) > 200:
+            self._json(400, {"ok": False})
+            return
+        ip = self.client_ip()
+        start, fails = self.AUTH_FAILS.get(ip, (time.time(), 0))
+        if time.time() - start >= 900:
+            start, fails = time.time(), 0
+        if fails >= 5:
+            self._json(429, {"ok": False, "error": "too many attempts", "retry": int(900 - (time.time() - start))})
+            return
+        calc = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), bytes.fromhex(salt), iters).hex()
+        ok = hmac.compare_digest(calc, digest)
+        self.AUTH_FAILS[ip] = (start, 0 if ok else fails + 1)
+        if not ok:
+            time.sleep(0.8)
+            self._json(401, {"ok": False, "left": max(0, 5 - fails - 1)})
+            return
+        self._json(200, {"ok": True})
+
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        if path.endswith("/api/settings.php"):
+            self.settings_auth()
+            return
         # レンタルサーバー用の api/log.php と同じ場所で受け付ける
         if not path.endswith("/api/log.php"):
             self.send_error(404)
@@ -126,8 +171,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._json(400, {"ok": False, "error": "bad json"})
             return
 
+        now = int(time.time())
         row = [
-            int(time.time()),
+            now,
             cell(self.client_ip(), 64),
             cell(data.get("asset"), 20),
             cell(data.get("address"), 120),
@@ -149,11 +195,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             with open(path_csv, "a", encoding="utf-8-sig" if new_file else "utf-8", newline="") as f:
                 f.write(buf.getvalue())
 
-        self._json(200, {"ok": True})
+            # 詳細JSON（CSVの行と同じ unixtime の名前で保存）— api/log.php と同じ
+            json_name = None
+            rj = data.get("result_json")
+            if isinstance(rj, dict) and rj.get("format") in ("where-is-my-crypto", "where-is-my-crypto-plus"):
+                jdir = os.path.join(CONFIG["log_dir"], "json")
+                os.makedirs(jdir, exist_ok=True)
+                rj["savedAt"] = now
+                rj["ip"] = self.client_ip()
+                name = f"{now}.json"
+                i = 2
+                while os.path.exists(os.path.join(jdir, name)) and i < 1000:
+                    name = f"{now}-{i}.json"
+                    i += 1
+                with open(os.path.join(jdir, name), "w", encoding="utf-8") as f:
+                    json.dump(rj, f, ensure_ascii=False)
+                json_name = name
+
+        self._json(200, {"ok": True, "time": now, "json": json_name})
 
 
 def main():
-    parser = argparse.ArgumentParser(description="俺の暗号資産、どこ行った？ 簡易サーバー")
+    parser = argparse.ArgumentParser(description="Where is my crypto — Plus ローカル試験用サーバー")
     parser.add_argument("port", nargs="?", type=int, default=8000, help="ポート番号（既定: 8000）")
     parser.add_argument("--host", default="127.0.0.1", help="待ち受けるアドレス（既定: 127.0.0.1。サーバー設置時は 0.0.0.0）")
     parser.add_argument("--no-open", action="store_true", help="ブラウザを自動で開かない")
@@ -172,7 +235,7 @@ def main():
 
     shown = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = f"http://{shown}:{args.port}/"
-    print(f"俺の暗号資産、どこ行った？ → {url}")
+    print(f"Where is my crypto — Plus → {url}")
     print(f"調査ログ: {CONFIG['log_dir'] if CONFIG['logging'] else '保存しない'}")
     print("停止するには Ctrl+C")
     if not args.no_open:
