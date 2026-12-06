@@ -6,6 +6,8 @@
 
 [柔道試合タイマー](https://noini0328.github.io/jd/siai_timer.html)
 
+[トーナメント表作成](https://noini0328.github.io/jd/TournamentBrackeCreater.html)
+
 ### BJJ(ブラジリアン柔術）
 
 [BJJ試合タイマー](https://noini0328.github.io/bjj/BJJ_timer.html)
