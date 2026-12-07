@@ -8,7 +8,7 @@
 
 [柔道試合タイマープロ](https://noini0328.github.io/jd/siai_timer_pro.html)
 
-[トーナメント表作成](https://noini0328.github.io/jd/TournamentBrackeCreater.html)
+[トーナメント表作成](https://noini0328.github.io/jd/TournamentBracketCreator.html)
 
 ### BJJ(ブラジリアン柔術）
 
