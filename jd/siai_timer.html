@@ -59,6 +59,7 @@ body{background:var(--deep);color:var(--txt);
 
 /* ── メイン ── */
 #main{flex:1;display:flex;flex-direction:row;overflow:hidden;min-height:0;position:relative;}
+#main.rl{flex-direction:row-reverse}
 .panel{flex:1;display:flex;flex-direction:column;overflow:hidden;min-height:0;min-width:0;}
 .panel.aka{background:var(--aka-bg)}.panel.shiro{background:var(--shiro-bg)}
 .divider{width:2px;background:var(--border);flex-shrink:0}
@@ -230,7 +231,7 @@ body{background:var(--deep);color:var(--txt);
 <div id="timer-row"><div id="timer">02:00</div></div>
 
 <!-- メイン：白(左) | 赤(右) -->
-<div id="main">
+<div id="main" class="rl">
   <div class="panel shiro" id="panel-shiro">
     <div class="phdr">白</div>
     <div class="scores" id="scores-shiro"></div>
@@ -304,6 +305,11 @@ body{background:var(--deep);color:var(--txt);
         <label>ダークモード</label>
         <button class="sw off" id="sw-dark" onclick="toggleDark()"></button>
       </div>
+      <div class="sdiv"></div>
+      <div class="swrow">
+        <label>赤を左に配置（オフで白が左）</label>
+        <button class="sw on" id="sw-side" onclick="toggleSide()"></button>
+      </div>
     </div>
     <div class="ss">
       <div class="ss-title">⏱️ 試合時間</div>
@@ -369,7 +375,7 @@ body{background:var(--deep);color:var(--txt);
 <script>
 // ══ 状態 ═════════════════════════════════════════
 const S={
-  cfg:{matchDur:120,osaeWazaari:10,osaeMax:20,shidoEnabled:true,shidoLim:3,dark:false},
+  cfg:{matchDur:120,osaeWazaari:10,osaeMax:20,shidoEnabled:true,shidoLim:3,dark:false,redLeft:true},
   aka:  {ippon:0,wazaari:0,yuko:0,shido:0,osaeSecs:0},
   shiro:{ippon:0,wazaari:0,yuko:0,shido:0,osaeSecs:0},
   status:'idle',remaining:120,
@@ -560,7 +566,7 @@ function _beep(f,d,t,v=1){
 // 開始音：880Hz 2.5秒、同じ高さのまま伸ばす
 function beepStart(){
   const ac=gAC();if(ac.state==='suspended')ac.resume();
-  _beep(880,2.5,ac.currentTime,1);
+  _beep(932.33,1.5,ac.currentTime,1);
 }
 // 終了・一本音：880Hz 0.1秒×4連打→0.3秒休み を3セット
 function beepEnd(){
@@ -588,8 +594,10 @@ function applyTheme(dark){
 
 // ── 設定 ─────────────────────────────────────────
 let tmp={};
+function updSide(){document.getElementById('sw-side').className='sw '+(tmp.redLeft?'on':'off')}
+function toggleSide(){tmp.redLeft=!tmp.redLeft;updSide()}
 function openSettings(){
-  tmp={...S.cfg};tmpDark=S.cfg.dark;
+  tmp={...S.cfg};tmpDark=S.cfg.dark;updSide();
   document.getElementById('sw-dark').className='sw '+(tmpDark?'on':'off');
   updUI();document.getElementById('settings-modal').classList.remove('hidden');
 }
@@ -620,6 +628,7 @@ function saveSettings(){
   S.cfg={...tmp};
   if(S.status==='idle')S.remaining=S.cfg.matchDur;
   applyTheme(S.cfg.dark);
+  document.getElementById('main').classList.toggle('rl',S.cfg.redLeft);
   closeModal('settings-modal');render();
 }
 function closeModal(id){document.getElementById(id).classList.add('hidden');}
