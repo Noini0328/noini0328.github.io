@@ -215,3 +215,16 @@ form .actions { justify-content: flex-end; }
 .set-modal form { display: grid; gap: 12px; background: none; border: 0; padding: 0; border-radius: 0; }
 .set-modal label { font-size: 13px; }
 .set-note { font-size: 12px !important; margin: 0; }
+
+
+button.linkish { background: none; border: 0; padding: 0 0 0 6px; color: var(--accent); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+
+.err-links { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
+.err-links a { color: inherit; font-weight: 600; }
+
+/* ブリッジの先（推定）：届け先への入金の様子 */
+.bridges { margin-top: 22px; padding: 16px 18px; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid #6aa8ff; border-radius: 10px; }
+.bridges h2 { margin: 0 0 6px; }
+.bridges .hop-lead { color: var(--muted); font-size: 13px; line-height: 1.7; margin: 0 0 12px; }
+.bridge-view { overflow-x: auto; margin-top: 10px; border-radius: 8px; }
+.bridge-view svg { display: block; max-width: 100%; height: auto; }

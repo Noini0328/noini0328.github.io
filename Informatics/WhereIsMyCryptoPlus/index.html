@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>俺の暗号資産、どこ行った？ Plus — Where is my crypto.</title>
   <meta name="description" content="送金先アドレスとトランザクションIDから、分岐・合流・ミキシングを含む資金の流れを最大50ステップ追跡して図にする">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=20261208d">
 </head>
 <body>
   <header class="hero">
@@ -28,7 +28,7 @@
       </svg>
     </div>
     <p class="en">Where is my crypto<span>.</span></p>
-    <p class="lead">分岐・合流・スワップ・ミキシングを含む資金の流れを、最大50ステップまで追跡します。無料の公開APIを使うため、上限に達したら途中結果を出し、あとから続きを再開できます。</p>
+    <p class="lead">Ethereum・Bitcoin・Tron・XRP の、分岐・合流・スワップ・ミキシングを含む資金の流れを、最大50ステップまで追跡します。無料の公開APIを使うため、上限に達したら途中結果を出し、あとから続きを再開できます。</p>
   </header>
 
   <main>
@@ -39,11 +39,13 @@
           <select id="asset">
             <option value="eth">Ethereum（ETH・ERC-20）</option>
             <option value="btc">Bitcoin（BTC）</option>
+            <option value="trx">Tron（TRX・USDT TRC-20）</option>
+            <option value="xrp">XRP（リップル）</option>
           </select>
         </label>
         <label class="w-grow">
           送金先アドレス
-          <input id="address" type="text" placeholder="0x... / bc1q..." required spellcheck="false">
+          <input id="address" type="text" placeholder="0x... / bc1q... / T... / r..." required spellcheck="false">
         </label>
       </div>
       <label>
@@ -88,7 +90,7 @@
         <div class="graph-tools">
           <span class="legend">
             <i class="lg main"></i>主要ルート
-            <i class="lg exchange"></i>取引所
+            <i class="lg exchange"></i>取引所・交換サービス
             <i class="lg mixer"></i>ミキシング
             <i class="lg bridge"></i>ブリッジ・コントラクト
             <i class="lg hub"></i>大口・高頻度
@@ -114,6 +116,8 @@
           <tbody></tbody>
         </table>
       </details>
+
+      <section id="bridges" class="bridges" hidden></section>
     </section>
   </main>
 
@@ -168,6 +172,22 @@
         <div class="lic-meta">外部API（ライブラリの組み込みなし） ／ https://docs.blockscout.com/</div>
       </div>
       <div class="lic-item">
+        <div class="lic-name">TronGrid API <span>（Tron・TRON DAO。キーなしの公開エンドポイント）</span></div>
+        <div class="lic-meta">外部API（ライブラリの組み込みなし） ／ https://developers.tron.network/ 。アドレス名の一部は TRONSCAN（https://tronscan.org/）の公開ページで確認したもの</div>
+      </div>
+      <div class="lic-item">
+        <div class="lic-name">Coinbase 公開価格API <span>（TRX のドル換算）</span></div>
+        <div class="lic-meta">外部API ／ https://api.coinbase.com/v2/prices/TRX-USD/spot</div>
+      </div>
+      <div class="lic-item">
+        <div class="lic-name">XRP Ledger 公開サーバー <span>（XRP・XRP Ledger Foundation の xrplcluster.com、予備に Ripple の s2.ripple.com）</span></div>
+        <div class="lic-meta">外部API（ライブラリの組み込みなし） ／ https://xrpl.org/docs/tutorials/public-servers</div>
+      </div>
+      <div class="lic-item">
+        <div class="lic-name">XRPSCAN API <span>（XRP のアカウント名）</span></div>
+        <div class="lic-meta">アカウント名データ：XRPSCAN（https://xrpscan.com/）／ Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International（CC BY-NC-SA 4.0）。非営利の研究目的で、出典を明記して利用しています。</div>
+      </div>
+      <div class="lic-item">
         <div class="lic-name">mempool.space API <span>（Bitcoin）</span></div>
         <div class="lic-meta">外部API（ライブラリの組み込みなし） ／ https://mempool.space/docs/api</div>
       </div>
@@ -209,8 +229,8 @@ SOFTWARE.
     <p class="copyright">© 2026 Sakai@Kanagawa — Released under the MIT License ｜ <a href="#" id="open-libs">使用ライブラリ</a></p>
   </footer>
 
-  <script src="engine.js"></script>
-  <script src="info.js"></script>
-  <script src="app.js"></script>
+  <script src="engine.js?v=20261208d"></script>
+  <script src="info.js?v=20261208d"></script>
+  <script src="app.js?v=20261208d"></script>
 </body>
 </html>

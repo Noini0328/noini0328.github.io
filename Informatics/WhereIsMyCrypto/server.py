@@ -13,13 +13,15 @@
 ローカル試験用です（本番はレンタルサーバーに api/log.php ごと置きます）。
 api/log.php と同じ形式で logs/log.csv に1行ずつ記録します（無い値は "-"）:
     日時(unixtime), 接続元IP, 暗号資産, 送金先アドレス, トランザクションID,
-    到達結果, 到達STEP数, 到達先アドレス, 到達先情報
+    到達結果, 到達STEP数, 到達先アドレス, 到達先情報, 過去ログから再現(元の日時unixtime)
+api/lookup.php と同じく、同じ入力の過去の結果（logs/json）を返します。
 あわせて、調査結果の詳細を logs/json/<日時(unixtime)>.json に保存します。
 
 Python 3.7 以上・標準ライブラリのみで動きます。Ctrl+C で停止。
 """
 
 import argparse
+import hashlib
 import csv
 import io
 import time
@@ -35,13 +37,25 @@ import webbrowser
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_BODY = 4 * 1024 * 1024        # 受け付けるログの最大サイズ（詳細JSON込み）
 HEADER = ["日時(unixtime)", "接続元IP", "暗号資産", "送金先アドレス", "トランザクションID",
-          "到達結果", "到達STEP数", "到達先アドレス", "到達先情報"]
+          "到達結果", "到達STEP数", "到達先アドレス", "到達先情報", "過去ログから再現(元unixtime)"]
 
 CONFIG = {"log_dir": os.path.join(HERE, "logs"), "logging": True, "trust_proxy": False}
 LOCK = threading.Lock()
 
 # 外から見えてはいけないパス（ログ・サーバー本体・隠しファイル）
 BLOCKED = re.compile(r"^/(logs(/|$)|api(/|$)|server\.py$|README\.md$|\.)", re.I)
+
+
+def wimc_key(asset, addr, txid):
+    """入力を正規化して索引のハッシュを作る（api/lookup_key.php と同じ）"""
+    asset = str(asset or "").strip().lower()
+    addr = str(addr or "").strip()
+    txid = re.sub(r"^0x", "", str(txid or "").strip(), flags=re.I).lower()
+    if asset in ("", "-") or addr in ("", "-") or txid in ("", "-"):
+        return None
+    if addr[:2].lower() == "0x":
+        addr = addr.lower()
+    return hashlib.sha1(f"{asset}\n{addr}\n{txid}".encode("utf-8")).hexdigest()
 
 
 def cell(value, n=200):
@@ -105,8 +119,65 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # ---- api/lookup.php と同じ：同じ入力の過去の結果 ----
+    def lookup(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 4096:
+            self._json(413, {"ok": False})
+            return
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            key = wimc_key(data.get("asset"), data.get("address"), data.get("txid"))
+        except Exception:
+            self._json(400, {"ok": False})
+            return
+        if not key or not CONFIG["logging"]:
+            self._json(200, {"ok": True, "hits": []})
+            return
+        jdir = os.path.join(CONFIG["log_dir"], "json")
+        idir = os.path.join(CONFIG["log_dir"], "index")
+        ifile = os.path.join(idir, key + ".txt")
+        names = []
+        if os.path.exists(ifile):
+            names = [n.strip() for n in open(ifile, encoding="utf-8") if re.match(r"^\d+(-\d+)?\.json$", n.strip())]
+        elif os.path.exists(os.path.join(CONFIG["log_dir"], "log.csv")):
+            un = lambda v: v[1:] if v.startswith("'") else v
+            with open(os.path.join(CONFIG["log_dir"], "log.csv"), encoding="utf-8-sig", newline="") as f:
+                for row in csv.reader(f):
+                    if len(row) < 5 or not row[0].isdigit() or wimc_key(un(row[2]), un(row[3]), un(row[4])) != key:
+                        continue
+                    if len(row) > 9 and row[9] != "-":
+                        continue
+                    for n in sorted(os.listdir(jdir)) if os.path.isdir(jdir) else []:
+                        if re.match(rf"^{row[0]}(-\d+)?\.json$", n) and n not in names:
+                            names.append(n)
+            if names:
+                os.makedirs(idir, exist_ok=True)
+                with open(ifile, "w", encoding="utf-8") as f:
+                    f.write("\n".join(names) + "\n")
+        hits = []
+        for n in reversed(names):
+            p = os.path.join(jdir, n)
+            if not os.path.exists(p) or os.path.getsize(p) > MAX_BODY:
+                continue
+            try:
+                j = json.load(open(p, encoding="utf-8"))
+            except Exception:
+                continue
+            inp = j.get("input") or {}
+            if wimc_key(inp.get("asset"), inp.get("addr"), inp.get("txid")) != key:
+                continue
+            j.pop("ip", None)
+            hits.append({"time": int(j.get("savedAt") or 0), "json": j})
+            if len(hits) >= 3:
+                break
+        self._json(200, {"ok": True, "hits": hits})
+
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        if path.endswith("/api/lookup.php"):
+            self.lookup()
+            return
         # レンタルサーバー用の api/log.php と同じ場所で受け付ける
         if not path.endswith("/api/log.php"):
             self.send_error(404)
@@ -138,7 +209,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             cell(data.get("steps"), 4),
             cell(data.get("goal_address"), 120),
             cell(data.get("goal_info"), 200),
+            str(data["cached_from"]) if str(data.get("cached_from", "")).isdigit() else "-",
         ]
+        cached = row[9] != "-"
         os.makedirs(CONFIG["log_dir"], exist_ok=True)
         path_csv = os.path.join(CONFIG["log_dir"], "log.csv")
         with LOCK:
@@ -154,7 +227,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             # 詳細JSON（CSVの行と同じ unixtime の名前で保存）— api/log.php と同じ
             json_name = None
             rj = data.get("result_json")
-            if isinstance(rj, dict) and rj.get("format") in ("where-is-my-crypto", "where-is-my-crypto-plus"):
+            if not cached and isinstance(rj, dict) and rj.get("format") in ("where-is-my-crypto", "where-is-my-crypto-plus"):
                 jdir = os.path.join(CONFIG["log_dir"], "json")
                 os.makedirs(jdir, exist_ok=True)
                 rj["savedAt"] = now
@@ -167,6 +240,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 with open(os.path.join(jdir, name), "w", encoding="utf-8") as f:
                     json.dump(rj, f, ensure_ascii=False)
                 json_name = name
+                key = wimc_key(data.get("asset"), data.get("address"), data.get("txid"))
+                if key and rj.get("result"):
+                    idir = os.path.join(CONFIG["log_dir"], "index")
+                    os.makedirs(idir, exist_ok=True)
+                    with open(os.path.join(idir, key + ".txt"), "a", encoding="utf-8") as f:
+                        f.write(name + "\n")
 
         self._json(200, {"ok": True, "time": now, "json": json_name})
 

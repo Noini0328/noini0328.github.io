@@ -4,7 +4,8 @@
  *
  * 1回の調査ごとに logs/log.csv に1行追記します（無い値は "-"）。
  *   日時(unixtime), 接続元IP, 暗号資産, 送金先アドレス, トランザクションID,
- *   到達結果, 到達STEP数, 到達先アドレス, 到達先情報
+ *   到達結果, 到達STEP数, 到達先アドレス, 到達先情報, 過去ログから再現(元の日時unixtime)
+ * 過去に同じ入力の調査があり、そのときの結果を再現した場合は、最後の列に元の日時を入れ、詳細JSONは保存しません。
  * あわせて、調査結果の詳細を logs/json/<日時(unixtime)>.json に保存します
  * （同じ秒に複数あれば <unixtime>-2.json, -3.json …）。このJSONはページの「JSONから再現」で読み込めます。
  *
@@ -19,6 +20,8 @@ $LOGGING = true;          // false にするとログを保存しない
 $MAX_BODY = 4 * 1024 * 1024;   // 受け付ける最大サイズ（詳細JSON込み）
 $SAVE_JSON = true;              // false にすると詳細JSONを保存しない
 // ================
+
+require __DIR__ . '/lookup_key.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -60,7 +63,9 @@ $row = [
     cell($data['steps'] ?? null, 4),          // 到達STEP数
     cell($data['goal_address'] ?? null, 120), // 到達先アドレス
     cell($data['goal_info'] ?? null, 200),    // 到達先情報
+    (isset($data['cached_from']) && ctype_digit((string)$data['cached_from'])) ? (string)$data['cached_from'] : '-',   // 過去ログから再現（元の日時）
 ];
+$cached = $row[9] !== '-';
 
 if (!is_dir($LOG_DIR) && !@mkdir($LOG_DIR, 0755, true)) respond(500, ['ok' => false, 'error' => 'cannot create log dir']);
 
@@ -72,7 +77,7 @@ clearstatcache(true, $file);
 if (filesize($file) === 0) {
     // 新しいファイルなら、Excel で文字化けしないよう BOM と見出し行を書く
     fwrite($fp, "\xEF\xBB\xBF");
-    fputcsv($fp, ['日時(unixtime)', '接続元IP', '暗号資産', '送金先アドレス', 'トランザクションID', '到達結果', '到達STEP数', '到達先アドレス', '到達先情報']);
+    fputcsv($fp, ['日時(unixtime)', '接続元IP', '暗号資産', '送金先アドレス', 'トランザクションID', '到達結果', '到達STEP数', '到達先アドレス', '到達先情報', '過去ログから再現(元unixtime)']);
 }
 fputcsv($fp, $row);
 fflush($fp);
@@ -80,7 +85,7 @@ fflush($fp);
 // 詳細JSON（CSVの行と同じ unixtime の名前で保存）。中身は一度読み直してJSONとして正しいものだけを書く
 $jsonName = null;
 $rj = $data['result_json'] ?? null;
-if ($SAVE_JSON && is_array($rj) && in_array($rj['format'] ?? '', ['where-is-my-crypto', 'where-is-my-crypto-plus'], true)) {
+if ($SAVE_JSON && !$cached && is_array($rj) && in_array($rj['format'] ?? '', ['where-is-my-crypto', 'where-is-my-crypto-plus'], true)) {
     $jdir = $LOG_DIR . '/json';
     if (is_dir($jdir) || @mkdir($jdir, 0755, true)) {
         $rj['savedAt'] = $now;
@@ -88,7 +93,13 @@ if ($SAVE_JSON && is_array($rj) && in_array($rj['format'] ?? '', ['where-is-my-c
         $name = "$now.json";
         for ($i = 2; file_exists("$jdir/$name") && $i < 1000; $i++) $name = "$now-$i.json";
         $enc = json_encode($rj, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if ($enc !== false && file_put_contents("$jdir/$name", $enc, LOCK_EX) !== false) $jsonName = $name;
+        if ($enc !== false && file_put_contents("$jdir/$name", $enc, LOCK_EX) !== false) {
+            $jsonName = $name;
+            // 索引（同じ入力の過去の結果を探すため）。エラーで終わった調査は入れない
+            $key = wimc_key($data['asset'] ?? '', $data['address'] ?? '', $data['txid'] ?? '');
+            $idir = $LOG_DIR . '/index';
+            if ($key !== null && !empty($rj['result']) && (is_dir($idir) || @mkdir($idir, 0755, true))) @file_put_contents("$idir/$key.txt", "$name\n", FILE_APPEND | LOCK_EX);
+        }
     }
 }
 flock($fp, LOCK_UN);

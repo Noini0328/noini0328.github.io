@@ -8,7 +8,7 @@ Options -Indexes
 #   ・ローカル試験用の server.py、説明書の README.md
 #   ・設定変更パスワードの照合用データ（settings_auth.php）
 #   ・ログやバックアップっぽいファイル
-<FilesMatch "(^\.|^server\.py$|^README\.md$|^settings_auth\.php$|\.(csv|log|jsonl|json|bak|old|orig|swp|tmp)$|~$)">
+<FilesMatch "(^\.|^server\.py$|^README\.md$|^lookup_key\.php$|^settings_auth\.php$|\.(csv|log|jsonl|json|bak|old|orig|swp|tmp)$|~$)">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>

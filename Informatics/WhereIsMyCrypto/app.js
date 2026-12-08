@@ -109,12 +109,12 @@ async function getJSONOnce(url) {
 }
 
 // 資産ごとのAPIホストを順に試す（どれかが不調でも止まらないように）
-async function apiGet(a, path) {
+async function apiGet(a, path, tries = 0) {
   let lastErr;
   for (const base of a.apis) {
     try {
       // 予備のホストがあるときは早めに切り替える
-      return await getJSON(base + path, a.apis.length > 1 ? 2 : 4);
+      return await getJSON(base + path, tries || (a.apis.length > 1 ? 2 : 4));
     } catch (e) {
       lastErr = e;
     }
@@ -142,11 +142,19 @@ function fmtUsd(v) {
   return v > 0 ? `≈ $${Math.round(v).toLocaleString('en-US')}` : '';
 }
 
+// 日時はどの国のブラウザで見ても日本時間（JST）で表示する
 function fmtTime(ms) {
   if (!ms) return '未承認';
-  const d = new Date(ms);
+  const d = new Date(ms + 9 * 3600e3);
   const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${d.getUTCFullYear()}/${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+}
+// 送金時間（JST）。何回かに分けて送ったときは「最初〜最後」
+function fmtSendTime(h) {
+  if (!h.time) return '未承認';
+  const a = fmtTime(h.time);
+  if (!h.lastTime || Math.abs(h.lastTime - h.time) < 60e3) return `${a} JST`;
+  return `${a}〜${fmtTime(h.lastTime)} JST`;   // yyyy/mm/dd HH:MM〜yyyy/mm/dd HH:MM
 }
 
 const sameAddr = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -284,7 +292,6 @@ async function traceUtxo(a, adapter, addr, txid) {
  *  ラベルは取引一覧に埋め込まれたアドレス情報から取る。
  * ========================================================= */
 
-const STABLE_RE = /^(usdt|usdc|dai|usde|fdusd|tusd|pyusd|usdt0|usdc\.e|usd₮0?)$/i;
 const nativeRateCache = {};
 
 async function nativeUsd(a) {
@@ -295,10 +302,70 @@ async function nativeUsd(a) {
   return nativeRateCache[a.symbol];
 }
 
+// 主要トークン（偽トークン対策：記号ではなくコントラクトのアドレスで判定）
+const ETH_STABLES = new Set([
+  '0xdac17f958d2ee523a2206206994597c13d831ec7',   // USDT
+  '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',   // USDC
+  '0x6b175474e89094c44da98b954eedeac495271d0f',   // DAI
+  '0x4c9edd5852cd905f086c759e8383e09bff1e68b3',   // USDe
+  '0x6c3ea9036406852006290770bedfcaba0e23a0e8',   // PYUSD
+  '0x8292bb45bf1ee4d140127049757c2e0ff06317ed',   // RLUSD
+  '0xdc035d45d973e3ec169d2276ddab16f1e407384f',   // USDS
+]);
+const WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
+const AF_TOKENS = ['native', WETH, ...ETH_STABLES,
+  '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599',   // WBTC
+  '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf',   // cbBTC
+  '0xae7ab96520de3a18e5e111b5eaab095312d7fe84',   // stETH
+  '0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0',   // wstETH
+  '0x514910771af9ca656af840dff83e8264ecf986ca',   // LINK
+  '0x1f9840a85d5af5bf1d1762f925bdaddc4201f984',   // UNI
+];
+const SPOOF_RE = /[^\x20-\x7e]/;   // 記号に見えない文字が混ざったトークン（偽物）
+
 function tokenUsdRate(token) {
+  const addr = String(token?.address_hash || token?.address || '').toLowerCase();
+  if (SPOOF_RE.test(token?.symbol || '')) return 0;
   const r = Number(token?.exchange_rate);
   if (r > 0) return r;
-  return STABLE_RE.test(token?.symbol || '') ? 1 : 0;   // 価格のない謎トークン（スパム等）は0扱い
+  if (addr === WETH) return nativeRateCache.ETH || 0;
+  return ETH_STABLES.has(addr) ? 1 : 0;   // 価格のない謎トークン（スパム・記号だけ USDT の偽物）は0扱い
+}
+
+/* ---- Blockscout の Advanced Filters（絞り込み検索）
+ *      「このアドレスから／へ」「期間」「本物のトークン」「金額0以外」をサーバー側で絞って読む。
+ *      取引の多いアドレスでも、受け取った時点の前後だけを少ない回数で読める。使えなければ従来の一覧で読む ---- */
+let afBroken = false;
+const AF_WINDOWS = [1, 7, 30, 180, 3650];   // 日数。受け取り時刻からこの順に期間を広げる
+async function afQuery(a, params, pages = 3) {
+  const base = {
+    // contract_interaction：ブリッジ・スワップ等のコントラクトに ETH を付けて送る取引（含めないと見落とす）
+    transaction_types: 'coin_transfer,contract_interaction,ERC-20',
+    token_contract_address_hashes_to_include: AF_TOKENS.join(','),
+    amount_from: '0.000001',   // 金額0の送金（アドレス汚染のスパム）を除く
+    ...params,
+  };
+  const items = [];
+  let next = null;
+  for (let i = 0; i < pages; i++) {
+    const res = await apiGet(a, `/advanced-filters?${qs({ ...base, ...(next || {}) })}`, 2);
+    if (!res || !Array.isArray(res.items)) return null;
+    items.push(...res.items);
+    next = res.next_page_params || null;
+    if (!next) break;
+  }
+  return { items, more: !!next };
+}
+// AF の1件 → 送金（ドル換算つき）
+function afFlow(it, rate) {
+  if (it.status && it.status !== 'success' && it.status !== 'ok') return null;
+  if (!it.to?.hash) return null;
+  if (it.token) {
+    const amount = toNum(it.total?.value, Number(it.total?.decimals ?? it.token?.decimals ?? 18));
+    return { to: it.to.hash, toObj: it.to, from: it.from?.hash, txid: it.hash, time: Date.parse(it.timestamp), symbol: it.token.symbol || '?', amount, usd: amount * tokenUsdRate(it.token) };
+  }
+  const amount = toNum(it.value, 18);
+  return { to: it.to.hash, toObj: it.to, from: it.from?.hash, txid: it.hash, time: Date.parse(it.timestamp), symbol: 'ETH', amount, usd: amount * rate };
 }
 
 // Blockscout のアドレスオブジェクトから名前と種別を読む
@@ -312,12 +379,16 @@ function evmLabel(obj) {
   // 詐欺・ハッキング系のラベルは「行き先」ではないので、ラベルなし扱いで追跡を続ける
   const bad = /phish|scam|fake|hack|exploit|drainer|heist|attacker|fraud/i.test(all);
   const label = bad ? '' : (named[0] || pub[0] || protocol[0] || '');
-  const isDex = /\bdex\b|decentralized|swap|router|aggregator|bridge/i.test(all);
-  const isExchange = !bad && !isDex && (EXCHANGE_RE.test(all) || generic.some((g) => /exchange|hot wallet|cold wallet|\bcex\b/i.test(g)));
+  // ブリッジ（別チェーンへ）・登録不要の交換サービス：ここから先は追えないので「辿り着いた」とする
+  const isBridge = !bad && /bridge|wormhole|stargate|across protocol|synapse|layerzero|celer|orbiter|thorchain|allbridge|debridge|bridgers|hifiswap/i.test(all);
+  const isSwapSvc = !bad && /changenow|fixedfloat|fixed float|sideshift|simpleswap|exolix|stealthex|changelly|letsexchange|swapzone|godex|trocador/i.test(all);
+  const isDex = !isBridge && /\bdex\b|decentralized|swap|router|aggregator/i.test(all);
+  const isExchange = !bad && !isDex && !isBridge && (EXCHANGE_RE.test(all) || generic.some((g) => /exchange|hot wallet|cold wallet|\bcex\b/i.test(g)));
   const isContract = !!obj?.is_contract;
-  // 「辿り着いた」と言えるラベル：交換業者、またはコントラクト以外の名前付きアドレス
-  const stop = !!label && (isExchange || !isContract);
-  return { label, isExchange, isContract, stop };
+  // 「辿り着いた」と言えるラベル：交換業者・ブリッジ・交換サービス、またはコントラクト以外の名前付きアドレス
+  const stop = !!label && (isExchange || isBridge || isSwapSvc || !isContract);
+  const kindText = isBridge ? 'ブリッジ：別のチェーンへ' : isSwapSvc ? 'インスタント交換サービス' : '';
+  return { label: label && kindText ? `${label}（${kindText}）` : label, isExchange, isBridge, isSwapSvc, isContract, stop };
 }
 
 // 新しい順に返る一覧から、afterMs 以降のものを集める
@@ -339,8 +410,41 @@ async function collectSince(a, path, params, afterMs, maxPages = 6) {
 }
 
 // アドレスから出ていったお金（ネイティブ＋トークン）を古い順に
-async function evmOutflows(a, addr, afterMs, excludeTx) {
+async function evmOutflows(a, addr, afterMs, excludeTx, needUsd = 0) {
   const rate = await nativeUsd(a);
+  if (!afBroken && a.kind === 'evm') {
+    try {
+      const flows = [];
+      const seen = new Set();
+      let start = afterMs - 60e3;
+      for (const days of AF_WINDOWS) {
+        if (start > Date.now()) break;
+        let end = Math.min(afterMs + days * 864e5, Date.now() + 60e3);
+        let r = await afQuery(a, { from_address_hashes_to_include: addr, age_from: new Date(start).toISOString(), age_to: new Date(end).toISOString() });
+        // 期間内の送金が多すぎて読み切れない（新しい側しか取れない）ときは、期間を縮めて古い側から読む
+        for (let k = 0; r && r.more && k < 4 && end - start > 3600e3; k++) {
+          end = start + Math.floor((end - start) / 4);
+          r = await afQuery(a, { from_address_hashes_to_include: addr, age_from: new Date(start).toISOString(), age_to: new Date(end).toISOString() });
+        }
+        if (!r) { afBroken = true; break; }
+        const got = [];
+        for (const it of r.items) {
+          const k = `${it.hash}:${it.token_transfer_index ?? ''}:${it.internal_transaction_index ?? ''}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          const f = afFlow(it, rate);
+          if (f && f.usd > 0 && sameAddr(f.from, addr) && !sameAddr(f.to, addr) && !sameAddr(f.txid, excludeTx)) got.push(f);
+        }
+        flows.push(...got.sort((x, y) => x.time - y.time));
+        const out = flows.reduce((sum, f) => sum + f.usd, 0);
+        if (r.more || (needUsd > 0 && out >= needUsd * 0.995)) break;   // 期間内の件数が多い（高頻度）・追跡額が出ていった
+        start = end + 1;
+      }
+      if (!afBroken) return flows.sort((x, y) => x.time - y.time);
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;   // 一時的な失敗 → このアドレスは従来の一覧で
+    }
+  }
   const [txs, tts] = await Promise.all([
     collectSince(a, `/addresses/${addr}/transactions`, { filter: 'from' }, afterMs),
     collectSince(a, `/addresses/${addr}/token-transfers`, { type: 'ERC-20', filter: 'from' }, afterMs),
@@ -363,6 +467,24 @@ async function evmOutflows(a, addr, afterMs, excludeTx) {
 // 合流：受け取ってから送り出すまでの間に、他から入ってきたお金（ドル換算）
 async function evmMerge(a, addr, fromMs, toMs, excludeTx, trackedUsd) {
   const rate = await nativeUsd(a);
+  if (!afBroken) {
+    try {
+      const r = await afQuery(a, { to_address_hashes_to_include: addr, age_from: new Date(fromMs).toISOString(), age_to: new Date(toMs).toISOString() }, 2);
+      if (r) {
+        let usd = 0;
+        let count = 0;
+        for (const it of r.items) {
+          const f = afFlow(it, rate);
+          if (!f || !sameAddr(f.to, addr) || sameAddr(f.txid, excludeTx) || !(f.usd > 0)) continue;
+          usd += f.usd;
+          count++;
+        }
+        return usd >= trackedUsd * MERGE_MIN_RATIO ? { text: fmtUsd(usd), count } : null;
+      }
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+    }
+  }
   const [txs, tts] = await Promise.all([
     collectSince(a, `/addresses/${addr}/transactions`, { filter: 'to' }, fromMs, 3),
     collectSince(a, `/addresses/${addr}/token-transfers`, { type: 'ERC-20', filter: 'to' }, fromMs, 3),
@@ -387,6 +509,18 @@ async function evmMerge(a, addr, fromMs, toMs, excludeTx, trackedUsd) {
 async function evmHub(a, addr) {
   const rate = await nativeUsd(a);
   if (!(rate > 0)) return null;
+  if (!afBroken) {
+    try {
+      const r = await afQuery(a, { to_address_hashes_to_include: addr }, 2);   // 直近の入金（最大100件）
+      if (r) {
+        const usd = r.items.map((it) => afFlow(it, rate)).filter((f) => f && sameAddr(f.to, addr)).reduce((x, f) => x + f.usd, 0);
+        const amount = usd / rate;
+        return amount >= HUB_ETH ? { amount, threshold: HUB_ETH, unit: 'ETH' } : null;
+      }
+    } catch (e) {
+      if (!(e instanceof UserError)) throw e;
+    }
+  }
   const [txs, tts] = await Promise.all([
     apiGet(a, `/addresses/${addr}/transactions?filter=to`),
     apiGet(a, `/addresses/${addr}/token-transfers?type=ERC-20&filter=to`),
@@ -415,9 +549,9 @@ async function traceEvmFrom(a, first) {
     }
     if (info.isContract) return { status: 'unknown', reason: 'contract', hops };
 
-    const all = await evmOutflows(a, cur.toObj.hash, cur.time, cur.hop.txid);
-    // DEX・ブリッジ等のコントラクトへの送金はスワップ等の途中経過として、行き先候補から外す
-    const flows = all.filter((f) => !f.toObj.is_contract || evmLabel(f.toObj).isExchange);
+    const all = await evmOutflows(a, cur.toObj.hash, cur.time, cur.hop.txid, cur.usd);
+    // DEX 等のコントラクトへの送金はスワップ等の途中経過として、行き先候補から外す（取引所・ブリッジ・交換サービスは残す）
+    const flows = all.filter((f) => { if (!f.toObj.is_contract) return true; const l = evmLabel(f.toObj); return l.isExchange || l.isBridge || l.isSwapSvc; });
     const outUsd = all.reduce((sum, f) => sum + f.usd, 0);
     if (outUsd < cur.usd * REST_RATIO) return { status: 'unknown', reason: 'rest', hops };
 
@@ -443,7 +577,11 @@ async function traceEvmFrom(a, first) {
 // 入力したトランザクションの中から、送金先アドレスへの送金（ETH またはトークン）を探して追跡を始める
 async function traceEvm(a, addr, txid) {
   const tx = await apiGet(a, `/transactions/${txid}`);
-  if (!tx) throw new UserError('トランザクションが見つかりませんでした。TXIDを確認してください。');
+  if (!tx) {
+    const e = new UserError('このトランザクションは Ethereum 上に見つかりませんでした。BNB Chain（BSC）・Base・Polygon・Arbitrum など、別のチェーンの取引かもしれません（このサイトは Ethereum 本体と Bitcoin のみ対応）。');
+    e.notFoundTx = txid;
+    throw e;
+  }
   const time = Date.parse(tx.timestamp);
 
   // ETH そのものの送金
@@ -464,7 +602,10 @@ async function traceEvm(a, addr, txid) {
     })
     .filter((h) => h.usd > 0)
     .sort((x, y) => y.usd - x.usd);
-  if (!hits.length) throw new UserError('このトランザクションの中に、入力した送金先アドレス宛ての送金が見つかりませんでした。');
+  if (!hits.length) {
+    if (sameAddr(tx.from?.hash, addr)) throw new UserError('このトランザクションは、入力したアドレス「から」の送金です。送金先（受け取った側）のアドレスを入力してください。');
+    throw new UserError('このトランザクションの中に、入力した送金先アドレス宛ての送金が見つかりませんでした（価格の分からないトークン・偽トークンは対象外です）。');
+  }
 
   const { t, amount, usd } = hits[0];
   const symbol = t.token?.symbol || '?';
@@ -637,7 +778,7 @@ function draw(canvas, a, result, when = Date.now()) {
   ctx.fillText('どこ行った？', PAD + tw, 62);
   ctx.fillStyle = C.muted;
   ctx.font = `16px ${FONT}`;
-  ctx.fillText(`${a.label}　／　調査日時 ${fmtTime(when)}`, PAD, 96);
+  ctx.fillText(`${a.label}　／　調査日時 ${fmtTime(when)} JST`, PAD, 96);
 
   const endColor = result.status === 'hub' ? C.hub : C.ok;
   ctx.fillStyle = endColor;
@@ -699,7 +840,13 @@ function draw(canvas, a, result, when = Date.now()) {
         tx2 += ctx.measureText(rt).width + 14;
       }
       ctx.fillStyle = C.muted;
-      fitText(ctx, `tx ${shortHash(h.txid)}　${fmtTime(h.time)}　${hopDetail(h, false)}`, tx2, y1 + 66, maxW - (tx2 - ax - 30), 14, MONO);
+      ctx.fillStyle = C.text;
+      ctx.font = `bold 14px ${FONT}`;
+      const st = `送金 ${fmtSendTime(h)}`;
+      ctx.fillText(st, tx2, y1 + 66);
+      tx2 += ctx.measureText(st).width + 14;
+      ctx.fillStyle = C.muted;
+      fitText(ctx, `tx ${shortHash(h.txid)}　${hopDetail(h, false)}`, tx2, y1 + 66, maxW - (tx2 - ax - 30), 14, MONO);
     }
   });
 
@@ -837,7 +984,7 @@ function sanitizeExport(o) {
   const r0 = o.result;
   if (!r0 || typeof r0 !== 'object') throw new UserError('このJSONには調査結果が入っていません（エラーで終わった調査の記録です）。');
   const hops = (Array.isArray(r0.hops) ? r0.hops : []).slice(0, 30).map((h) => ({
-    from: str(h?.from, 120), to: str(h?.to, 120), txid: str(h?.txid, 120), time: num(h?.time) || null,
+    from: str(h?.from, 120), to: str(h?.to, 120), txid: str(h?.txid, 120), time: num(h?.time) || null, lastTime: num(h?.lastTime) || null,
     amountText: str(h?.amountText, 120), usd: num(h?.usd), count: num(h?.count), swapped: !!h?.swapped,
     ratio: num(h?.ratio) || null,
     merge: h?.merge && typeof h.merge === 'object' ? { text: str(h.merge.text, 60), count: num(h.merge.count) } : null,
@@ -853,7 +1000,8 @@ function sanitizeExport(o) {
 }
 
 // ログに残すのは、入力値と到達結果だけ（日時・IP はサーバー側で付ける）
-function logPayload(assetKey, addr, txid, result, exportObj) {
+// cachedFrom: 過去ログの結果を再現したときの元の日時（このときはログの行だけ残し、詳細JSONは送らない）
+function logPayload(assetKey, addr, txid, result, exportObj, cachedFrom = 0, errorText = '') {
   const reached = result && (result.status === 'labeled' || result.status === 'hub');
   const last = reached ? result.hops[result.hops.length - 1] : null;
   let goalInfo = '';
@@ -870,9 +1018,32 @@ function logPayload(assetKey, addr, txid, result, exportObj) {
       : result.status === 'hub' ? '資産が集まるところに到達' : '不明',
     steps: reached ? result.hops.length : '',
     goal_address: last?.to || '',
-    goal_info: goalInfo,
-    result_json: exportObj,
+    goal_info: goalInfo || (!result && errorText ? `エラー：${errorText}` : ''),
+    ...(cachedFrom ? { cached_from: cachedFrom } : { result_json: exportObj }),
   };
+}
+
+/* ---------- 過去ログ：同じ入力の調査があれば、その結果をすぐに再現する（APIは呼ばない） ---------- */
+// サーバーに保存先がない（GitHub Pages 等）・通信エラーのときは null（ふつうに調べる）
+async function lookupPast(assetKey, addr, txid) {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 6000);
+    let j;
+    try {
+      const res = await fetch('api/lookup.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ asset: assetKey, address: addr, txid }), signal: ctrl.signal });
+      if (!res.ok) return null;
+      j = await res.json();
+    } finally { clearTimeout(t); }
+    for (const h of Array.isArray(j?.hits) ? j.hits : []) {
+      try {
+        const d = sanitizeExport(h.json);
+        if (d.assetKey !== assetKey) continue;
+        return { ...d, obj: h.json, time: Number(h.time) || d.savedAt };
+      } catch (_) { /* 壊れたファイル・エラーで終わった調査は使わない */ }
+    }
+  } catch (_) { /* 無視 */ }
+  return null;
 }
 
 function init() {
@@ -886,6 +1057,7 @@ function init() {
 
   let current = null;
   let guideCtx = null;
+  let forceFresh = false;   // 「最新の状態で調べ直す」：過去ログ・30分キャッシュを使わずに調べる
 
   let cooldownTimer = null;
   const goLabel = $('go').textContent;
@@ -907,12 +1079,12 @@ function init() {
   }
 
   // 結果の表示（調べた結果・保存したJSONからの再現で共通）
-  function renderResult(assetKey, addr, txid, result, note, when, exportObj) {
+  function renderResult(assetKey, addr, txid, result, note, when, exportObj, fromPast = false) {
     const a = ASSETS[assetKey];
     const finalAddr = result.hops[result.hops.length - 1]?.to;
     guideCtx = { a, addr, txid, finalAddr, hops: result.hops };
     current = { a, result, txid, exportObj, logTime: null };
-    const noteHtml = note ? `<small>${esc(note)}</small>` : '';
+    const noteHtml = note ? `<small>${esc(note)}${fromPast ? ' <a href="#" data-refresh>最新の状態で調べ直す</a>' : ''}</small>` : '';
     $('after').hidden = false;
     if (result.status === 'unknown') {
       $('result').hidden = true;
@@ -978,6 +1150,15 @@ function init() {
   $('form').addEventListener('submit', async (e) => {
     e.preventDefault();
     if ($('go').disabled) return;
+    // アドレスの形から暗号資産を判定し、選択と違えば自動で切り替える（Ethereum を選んだまま bc1… を入れた等）
+    const rawAddr = $('address').value.trim();
+    const detected = /^0x[0-9a-fA-F]{40}$/.test(rawAddr) ? 'eth'
+      : /^(bc1[02-9ac-hj-np-z]{20,87}|[13][1-9A-HJ-NP-Za-km-z]{25,34})$/.test(rawAddr) ? 'btc' : null;
+    let switchedNote = '';
+    if (detected && detected !== $('asset').value) {
+      switchedNote = `※ アドレスの形が ${detected === 'btc' ? 'Bitcoin' : 'Ethereum'} なので、暗号資産を自動で切り替えました`;
+      $('asset').value = detected;
+    }
     const assetKey = $('asset').value;
     const a = ASSETS[assetKey];
     const addr = $('address').value.trim();
@@ -988,8 +1169,26 @@ function init() {
     $('after').hidden = true;
     $('go').disabled = true;
     const key = cacheKey(assetKey, addr, txid);
-    const cached = cacheGet(key);
+    const fresh = forceFresh;
+    forceFresh = false;
+    const cached = fresh ? null : cacheGet(key);
     let usedApi = false;
+
+    // 過去に同じ入力の調査がログにあれば、その結果をすぐに再現する（ログの行だけ残し、詳細JSONは保存しない）
+    if (!fresh) {
+      showStatus('', '過去の調査を確認しています…');
+      const past = await lookupPast(assetKey, addr, txid);
+      if (past) {
+        const when = past.time * 1000;
+        renderResult(assetKey, addr, txid, past.result,
+          `※ 過去に同じ入力の調査がありました。${fmtTime(when)} の調査結果を再現しています（APIは呼んでいません）`,
+          when, { ...past.obj, savedAt: past.time }, true);
+        current.logTime = past.time;
+        sendLog(logPayload(assetKey, addr, txid, past.result, null, past.time));
+        $('go').disabled = false;
+        return;
+      }
+    }
 
     try {
       let result;
@@ -1003,7 +1202,7 @@ function init() {
         cacheSet(key, result);
       }
       const exportObj = buildExport(assetKey, addr, txid, result);
-      const note = cached ? `※ ${fmtTime(cached.savedAt)} に調べた結果を表示しています（30分間は再利用します）` : '';
+      const note = [switchedNote, cached ? `※ ${fmtTime(cached.savedAt)} に調べた結果を表示しています（30分間は再利用します）` : ''].filter(Boolean).join(' ／ ');
       renderResult(assetKey, addr, txid, result, note, Date.now(), exportObj);
       sendLog(logPayload(assetKey, addr, txid, result, exportObj)).then((t) => {
         if (t && current && current.exportObj === exportObj) current.logTime = t;
@@ -1011,10 +1210,15 @@ function init() {
     } catch (err) {
       console.error(err);
       const msg = err instanceof UserError ? err.message : String(err);
-      sendLog(logPayload(assetKey, addr, txid, null, buildExport(assetKey, addr, txid, null, msg)));
+      sendLog(logPayload(assetKey, addr, txid, null, buildExport(assetKey, addr, txid, null, msg), 0, msg));
       current = null;
       $('after').hidden = true;
-      showStatus('error', esc(err instanceof UserError ? err.message : '予期しないエラーが発生しました。入力内容を確認して、もう一度お試しください。'));
+      let html = esc(err instanceof UserError ? err.message : '予期しないエラーが発生しました。入力内容を確認して、もう一度お試しください。');
+      if (err?.notFoundTx) {
+        const t = encodeURIComponent(err.notFoundTx);
+        html += `<br><small>どのチェーンか確認：<a href="https://bscscan.com/tx/${t}" target="_blank" rel="noopener">BscScan（BNB Chain）で開く</a> ／ <a href="https://blockscout.com/" target="_blank" rel="noopener">Blockscout のマルチチェーン検索（IDを貼り付け）</a></small>`;
+      }
+      showStatus('error', html);
     } finally {
       reportProgress = () => {};
       if (usedApi) startCooldown();
@@ -1025,6 +1229,12 @@ function init() {
   // 若葉マーク → ポップアップ
   $('status').addEventListener('click', (e) => {
     if (e.target.closest('[data-open-guide]')) openGuide(guideCtx);
+    if (e.target.closest('[data-refresh]')) {
+      e.preventDefault();
+      if ($('go').disabled) return;
+      forceFresh = true;
+      $('form').requestSubmit();
+    }
   });
   $('guide-close').addEventListener('click', closeGuide);
   $('guide').addEventListener('click', (e) => { if (e.target === $('guide')) closeGuide(); });
