@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>俺の暗号資産、どこ行った？ — Where is my crypto.</title>
   <meta name="description" content="送金先アドレスとトランザクションIDから、暗号資産の行き先を数ステップ追跡して図にする簡易検索ページ">
-  <link rel="stylesheet" href="style.css?v=20261208d">
+  <link rel="stylesheet" href="style.css?v=20261215d">
 </head>
 <body>
   <header class="hero">
@@ -38,8 +38,8 @@
         <select id="asset" required></select>
       </label>
       <label>
-        送金先アドレス
-        <input id="address" type="text" placeholder="例: bc1q... / 0x..." required spellcheck="false">
+        送金先アドレス <small class="opt">（空欄可：トランザクションIDから読み取ります）</small>
+        <input id="address" type="text" placeholder="例: bc1q... / 0x...（空欄なら自動）" spellcheck="false">
       </label>
       <label>
         トランザクションID
@@ -63,6 +63,7 @@
       <div class="actions">
         <button id="download" type="button">PNGでダウンロード</button>
       </div>
+      <p class="xl-hint">リンクはクリックで OKLink、右クリック（スマホは長押し）でほかのサイトを選べます。</p>
       <ol id="hops"></ol>
     </section>
   </main>
@@ -162,7 +163,8 @@ SOFTWARE.
     <p class="copyright">© 2026 Sakai@Kanagawa — Released under the MIT License ｜ <a href="#" id="open-libs">使用ライブラリ</a></p>
   </footer>
 
-  <script src="info.js?v=20261208d"></script>
-  <script src="app.js?v=20261208d"></script>
+  <script src="info.js?v=20261215d"></script>
+  <script src="xlink.js?v=20261215d"></script>
+  <script src="app.js?v=20261215d"></script>
 </body>
 </html>

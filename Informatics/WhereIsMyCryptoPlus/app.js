@@ -65,6 +65,17 @@
     if (/^0x[0-9a-fA-F]{40}$/.test(a)) return 'eth';
     return asset;
   }
+  // 送金（線）のトランザクションがどのチェーンのものか：行き先のアドレスの形で判定（ブリッジで渡った先は Tron 等）
+  const edgeTx = (e) => (Array.isArray(e.txids) && e.txids[0]) || e.txid || '';
+  function txChain(input, e, nodes) {
+    const tid = edgeTx(e);
+    if (!tid || /^tx:|^dust|^rest/.test(tid)) return '';
+    const to = nodes.get ? nodes.get(e.to) : null;
+    const fr = nodes.get ? nodes.get(e.from) : null;
+    const byAddr = (n) => (n && n.addr ? chainOf(input.asset, n.addr) : '');
+    if (/^0x[0-9a-fA-F]{64}$/.test(tid)) return 'eth';
+    return byAddr(to) && byAddr(to) !== 'eth' ? byAddr(to) : (byAddr(fr) && byAddr(fr) !== 'eth' ? byAddr(fr) : (input.asset === 'eth' ? '' : input.asset));
+  }
   function explorer(asset, addr) {
     asset = chainOf(asset, addr);
     if (asset === 'xrp') return `https://xrpscan.com/account/${addr}`;
@@ -242,9 +253,14 @@
       const my = x2 > x1 ? y1 + (y2 - y1) * ty : (y1 + y2) / 2 + NH / 2;
       const lw = Math.max(lbl.length * 7 + 10, when.length ? 104 : 0);
       const lh = 17 + when.length * 13;
+      // ラベルをクリック：その送金（トランザクション）を OKLink で（右クリックでほかのサイト）
+      const txc = txChain(input, e, view.nodes);
+      const txa = txc ? XLink.svgAttrs('tx', txc, edgeTx(e)) : '';
+      if (txa) parts.push(`<a ${txa}>`);
       parts.push(`<rect x="${mx - lw / 2}" y="${my - 9}" width="${lw}" height="${lh}" rx="4" fill="${COLORS.bg}" opacity="0.9"/>`);
       parts.push(`<text x="${mx}" y="${my + 4}" font-size="11" text-anchor="middle" fill="${isMain ? COLORS.accent : COLORS.muted}">${esc(lbl)}</text>`);
       when.forEach((t, k) => parts.push(`<text x="${mx}" y="${my + 17 + k * 13}" font-size="10" text-anchor="middle" fill="${COLORS.muted}">${esc(t)}</text>`));
+      if (txa) parts.push('</a>');
     }
 
     // ノード
@@ -260,8 +276,9 @@
       let val = `${n.kind === 'source' ? '送金 ' : ''}${fmtValueShort(r, shown)}  ${fmtPct(pct(r, shown))}`;
       // 中継をまとめた箱：中の送金時間を「最初〜最後」で（JST）
       const chainTime = n.kind === 'chain' && n.timeFrom ? jstRange(n.timeFrom, n.timeTo) : '';
-      const link = n.addr && n.kind !== 'chain' ? explorer(input.asset, n.addr) : null;
-      if (link) parts.push(`<a href="${esc(link)}" target="_blank">`);
+      // 箱をクリック：OKLink（右クリックでほかのサイト）
+      const link = n.addr && n.kind !== 'chain' ? XLink.svgAttrs('address', chainOf(input.asset, n.addr), n.addr) : '';
+      if (link) parts.push(`<a ${link}>`);
       parts.push(`<rect x="${p.x}" y="${p.y}" width="${NW}" height="${NH}" rx="8" fill="${COLORS.panel}" stroke="${stroke}" stroke-width="${isMain ? 2.5 : 1.5}"/>`);
       parts.push(`<text x="${p.x + 12}" y="${p.y + 20}" font-size="12.5" font-weight="700" fill="${COLORS[n.kind] && !['addr', 'chain'].includes(n.kind) ? COLORS[n.kind] : COLORS.text}">${esc(title)}</text>`);
       if (addrLine) parts.push(`<text x="${p.x + 12}" y="${p.y + 37}" font-size="11" fill="${COLORS.muted}" font-family='${MONO}'>${esc(addrLine)}</text>`);
@@ -410,8 +427,8 @@
     $('nodes').querySelector('tbody').innerHTML = list.map((n) => `<tr><td>${esc(nodeTitle(n))}</td>`
       + `<td class="addr">${esc(n.addr)}${n.note ? `<br><small>${esc(n.note)}</small>` : ''}</td>`
       + `<td class="num">${esc(fmtValueShort(r, n.inValue))}<br><small>${fmtPct(pct(r, n.inValue))}</small></td>`
-      + `<td><a href="${esc(explorer(input.asset, n.addr))}" target="_blank" rel="noopener">${EXPLORER_NAME[chainOf(input.asset, n.addr)] || 'Explorer'}</a>`
-      + `${oklink(input.asset, n.addr) ? `<a href="${esc(oklink(input.asset, n.addr))}" target="_blank" rel="noopener">OKLink</a>` : ''}</td></tr>`).join('');
+      + `<td class="links">${XLink.html('address', chainOf(input.asset, n.addr), n.addr, `アドレス（${XLink.name(chainOf(input.asset, n.addr))}）`)}`
+      + `${(() => { const e = r.edges.filter((x) => x.to === n.id && edgeTx(x)).sort((a, b) => b.value - a.value)[0]; const c = e && txChain(input, e, new Map(r.nodes.map((m) => [m.id, m]))); return c ? `<br>${XLink.html('tx', c, edgeTx(e), `受け取った送金（${XLink.name(c)}）${(e.txids || []).length > 1 ? `ほか${e.txids.length - 1}件` : ''}`)}` : ''; })()}</td></tr>`).join('');
     showBridgeViews(r);
     const crossed = (r.bridges || []).filter((v) => v.match);
     if (crossed.length) {
@@ -738,7 +755,11 @@
   }
   const ASSET_LABEL = { eth: 'Ethereum', btc: 'Bitcoin', trx: 'Tron', xrp: 'XRP' };
   function readInput() {
-    return { asset: $('asset').value, addr: $('address').value.trim(), txid: $('txid').value.trim() };
+    const addr = $('address').value.trim();
+    let asset = $('asset').value;
+    // テザー（USDT）はアドレスの形で Ethereum か Tron として扱う（途中の追跡の保存・再開も同じキーになる）
+    if (asset === 'usdt') { const d = detectAsset(addr); asset = d === 'trx' ? 'trx' : 'eth'; }
+    return { asset, addr, txid: $('txid').value.trim() };
   }
 
   // 再開ボタンの表示（待ち時間があればカウントダウン）
@@ -815,11 +836,90 @@
     run(null);
   });
 
+
+  /* ---------- トランザクションIDだけで始める：送金先を取引から読み取る ---------- */
+  const CHAIN_LABEL = { eth: 'Ethereum', btc: 'Bitcoin', trx: 'Tron', xrp: 'XRP' };
+  let resolvedNote = '';
+  function candText(c) {
+    const a = Object.entries(c.assets || {}).map(([k, v]) => `${Number(v).toLocaleString('en-US', { maximumFractionDigits: 6 })} ${k}`).join(' ＋ ');
+    return `${a}${c.usd > 0 ? `（約$${Math.round(c.usd).toLocaleString('en-US')}）` : ''}`;
+  }
+  // 送金先を決めて入力欄に入れる（暗号資産の選択もそのチェーンに合わせる。テザー選択中で Ethereum／Tron ならそのまま）
+  function applyRecipient(chain, c, how) {
+    $('address').value = c.addr;
+    if (!($('asset').value === 'usdt' && (chain === 'eth' || chain === 'trx'))) $('asset').value = chain;
+    resolvedNote = `送金先 ${c.addr}${c.label ? `（${c.label}）` : ''} を、${CHAIN_LABEL[chain]} の取引から${how}`;
+  }
+  // 送金先が空欄のとき：取引を調べる。候補が1つなら自動で入れて true、複数なら選択肢を出して false
+  async function resolveFromTx() {
+    const txid = $('txid').value.trim();
+    $('pick').hidden = false;
+    $('pick').innerHTML = '<p>トランザクションIDから送金先を読み取っています…</p>';
+    $('error').hidden = true;
+    $('go').disabled = true;
+    let res;
+    try {
+      const sel = $('asset').value === 'usdt' ? 'eth' : $('asset').value;
+      res = await E.recipients({ asset: sel, txid });
+    } catch (err) {
+      console.error(err);
+      $('pick').hidden = true;
+      $('error').textContent = err instanceof E.TraceError || err instanceof E.TracePause ? err.message : '送金先を読み取れませんでした。送金先アドレスを入力してください';
+      if (err?.info?.notFound) {
+        const t = encodeURIComponent(txid);
+        $('error').insertAdjacentHTML('beforeend', `<div class="err-links">どのチェーンか確認：<a href="https://bscscan.com/tx/${t}" target="_blank" rel="noopener">BscScan（BNB Chain）で開く</a><a href="https://blockscout.com/" target="_blank" rel="noopener">Blockscout のマルチチェーン検索（IDを貼り付け）</a></div>`);
+      }
+      $('error').hidden = false;
+      return false;
+    } finally {
+      $('go').disabled = false;
+    }
+    const main = res.candidates.filter((c) => !c.change);
+    if (main.length === 1) {
+      applyRecipient(res.asset, main[0], '読み取りました');
+      $('pick').hidden = true;
+      return true;
+    }
+    // 候補が複数：選んでもらう（Bitcoin の「送金先とおつり」、一括送金など）
+    const list = main.length ? res.candidates : res.candidates;
+    $('pick').innerHTML = `<p><strong>${esc(CHAIN_LABEL[res.asset])} の取引</strong>に送金先の候補が ${list.length} つあります。追跡したい送金先を選んでください。`
+      + `${res.asset === 'btc' ? '（Bitcoin では、本当の送金先と、送り主へ戻る「おつり」が並ぶのがふつうです。きりのいい金額の方が送金先であることが多いです）' : ''}</p><ul>`
+      + list.map((c, i) => `<li class="${c.change ? 'change' : ''}"><span class="addr">${esc(c.addr)}${c.label ? `<br><small>${esc(c.label)}</small>` : ''}</span>`
+        + `<span class="amt">${esc(candText(c))}</span>${c.note ? `<span class="note">${esc(c.note)}</span>` : ''}`
+        + `<button type="button" class="secondary" data-pick="${i}">これを追跡</button></li>`).join('') + '</ul>';
+    $('pick').onclick = (ev) => {
+      const b = ev.target.closest('button[data-pick]');
+      if (!b || $('go').disabled) return;
+      applyRecipient(res.asset, list[Number(b.dataset.pick)], '選んで入れました');
+      $('pick').hidden = true;
+      run(null);
+    };
+    return false;
+  }
+
   async function run(e, saved = null) {
     if (e) e.preventDefault();
     if ($('go').disabled) return;
+    if (!saved && !resolvedNote) $('pick').hidden = true;
+    // 送金先が空欄：トランザクションIDから読み取る
+    if (!saved && !$('address').value.trim()) {
+      if (!$('txid').value.trim()) { $('error').textContent = 'トランザクションIDを入力してください'; $('error').hidden = false; return; }
+      if (!(await resolveFromTx())) return;
+    }
+    const fromTx = resolvedNote;
+    resolvedNote = '';
     let switched = '';
-    if (!saved) {
+    // 「テザー（USDT）」：アドレスの形で Ethereum 版（ERC-20）か Tron 版（TRC-20）かを決める（選択はそのまま）
+    let usdtAs = '';
+    if (!saved && $('asset').value === 'usdt') {
+      const det = detectAsset($('address').value.trim());
+      if (det !== 'eth' && det !== 'trx') {
+        $('error').textContent = 'テザー（USDT）は、Ethereum（0x で始まる）か Tron（T で始まる）の送金先アドレスを入力してください。BNB Chain（BSC）など、ほかのチェーンの USDT には対応していません。';
+        $('error').hidden = false;
+        return;
+      }
+      usdtAs = det;
+    } else if (!saved) {
       const det = detectAsset($('address').value.trim());
       if (det && det !== $('asset').value) {
         switched = `アドレスの形が ${ASSET_LABEL[det]} なので、暗号資産を「${ASSET_LABEL[$('asset').value]}」から「${ASSET_LABEL[det]}」に切り替えました`;
@@ -871,7 +971,9 @@
     clearInterval(timer);
     timer = setInterval(() => updateMeta(maxSteps), 500);
 
+    if (fromTx) addLog('info', fromTx);
     if (switched) addLog('wait', switched);
+    if (usdtAs) addLog('info', usdtAs === 'eth' ? 'テザー（USDT）を Ethereum 上の ERC-20 として追跡します（送られた後に ETH 等へ替えられた分も追います）' : 'テザー（USDT）を Tron 上の TRC-20 として追跡します（送られた後に TRX 等へ替えられた分も追います）');
     addLog('info', {
       eth: 'Blockscout の無料公開API を、このブラウザ（あなたのIP）から直接呼びます（約2.5回/秒）',
       btc: 'mempool.space の無料公開API を、このブラウザ（あなたのIP）から直接呼びます',

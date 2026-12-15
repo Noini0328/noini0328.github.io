@@ -87,6 +87,8 @@
     '0x1f9840a85d5af5bf1d1762f925bdaddc4201f984',   // UNI
   ].slice(0, 20);
   const AF_WINDOWS = [1, 7, 30, 180, 3650];          // 日数。受け取り時刻からこの順に期間を広げて読む
+  // ゼロアドレス・焼却アドレス（WETH を ETH に戻すときなどに「ここへの移動」として記録される。行き先ではない）
+  const NULL_ADDRS = new Set(['0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
   const SPOOF_RE = /[^\x20-\x7e]/;   // 記号に見えない文字が混ざったトークン（ET\uFFF0H 等）は偽物
 
   const STOP_KINDS = ['exchange', 'mixer', 'bridge', 'swapsvc'];   // ここに着いたら追跡を止める種類
@@ -366,7 +368,7 @@
           if (seen.has(key)) continue;
           seen.add(key);
           if (it.status && it.status !== 'success' && it.status !== 'ok') continue;
-          if (lower(it.from?.hash) !== A || !it.to?.hash || lower(it.to.hash) === A) continue;
+          if (lower(it.from?.hash) !== A || !it.to?.hash || lower(it.to.hash) === A || NULL_ADDRS.has(lower(it.to.hash))) continue;
           const time = Date.parse(it.timestamp);
           const block = Number(it.block_number || 0);
           if (it.token) {
@@ -490,9 +492,13 @@
       const rate = await this.price();
       const out = [];
       const stopKind = (obj) => STOP_KINDS.includes(evmClassify(obj).kind);
+      let back = '';   // スワップの結果がこのアドレスに戻ってきた（その通貨）
       const tt = await this.get(`/transactions/${txid}/token-transfers`, { type: 'ERC-20' });
       for (const t of tt?.items || []) {
         const to = t.to?.hash, from = t.from?.hash;
+        if (to && lower(to) === lower(addr) && lower(from) !== lower(addr)) { back ||= t.token?.symbol || '?'; continue; }
+        // WETH をゼロアドレスへ＝ETH に戻す処理（ETH は呼び出したアドレスに返る）
+        if (to && NULL_ADDRS.has(lower(to))) { if (/^WETH$/i.test(t.token?.symbol || '')) back ||= 'ETH'; continue; }
         if (!to || lower(to) === lower(addr) || lower(from) === lower(addr)) continue;
         if (!t.from?.is_contract) continue;                       // プール・ルーターから出たものだけ
         if (t.to.is_contract && !stopKind(t.to)) continue;          // コントラクト間の受け渡しは除く
@@ -504,11 +510,13 @@
       const it = await this.get(`/transactions/${txid}/internal-transactions`);
       for (const x of it?.items || []) {
         const to = x.to?.hash;
-        if (!to || lower(to) === lower(addr) || x.success === false || BigInt(x.value || '0') === 0n) continue;
+        if (to && lower(to) === lower(addr) && x.success !== false && BigInt(x.value || '0') > 0n) { back ||= this.symbol; continue; }
+        if (!to || NULL_ADDRS.has(lower(to)) || lower(to) === lower(addr) || x.success === false || BigInt(x.value || '0') === 0n) continue;
         if (x.to.is_contract && !stopKind(x.to)) continue;
         const amt = toNum(x.value, 18);
         out.push({ to, toObj: x.to, sym: this.symbol, amt, value: amt * rate });
       }
+      out.back = back;
       return out;
     }
 
@@ -524,7 +532,11 @@
         if (lookups >= this.opt.swapLookups) { result.push(fl); continue; }
         lookups++;
         const outs = await this.swapOutputs(fl.txid, addr);
-        if (!outs.length) { result.push(fl); continue; }           // 出力が自分に戻る普通のスワップ
+        if (!outs.length) {                                          // 出力が自分に戻る普通のスワップ
+          if (outs.back) fl.swapBack = outs.back;
+          result.push(fl);
+          continue;
+        }
         seen.add(fl.txid);
         const sum = outs.reduce((s, o) => s + o.value, 0);
         const inTx = flows.filter((x) => x.txid === fl.txid).reduce((s, x) => s + x.value, 0);
@@ -684,7 +696,8 @@
         const c = evmClassify(fl.toObj);
         if (fl.toObj.is_contract && !STOP_KINDS.includes(c.kind)) {
           // スワップ・DeFi 等のコントラクト呼び出し：お金はアドレスに残る（別トークンで戻る）とみなす
-          if (fl.value > contractSkipped.value) contractSkipped = { value: fl.value, obj: fl.toObj, c };
+          if (fl.value > contractSkipped.value) contractSkipped = { value: fl.value, obj: fl.toObj, c, total: contractSkipped.total, back: contractSkipped.back };
+          if (fl.swapBack) contractSkipped.back = contractSkipped.back || fl.swapBack;
           contractSkipped.total = (contractSkipped.total || 0) + fl.value;
           continue;
         }
@@ -749,11 +762,19 @@
       if (remaining >= minBranch) {
         if (contractSkipped.total >= minBranch) {
           const cv = Math.min(remaining, contractSkipped.total);
-          const id = `contract:${lower(contractSkipped.obj.hash)}`;
-          g.node(id, { kind: 'contract', addr: contractSkipped.obj.hash, label: contractSkipped.c.label || 'コントラクト（DeFi・スワップ等）', depth: it.depth + 1 });
-          g.edge(node.id, id, cv, {});
+          if (contractSkipped.back) {
+            // スワップして、結果（ETH 等）がこのアドレスに戻った。その後このアドレスから出ていっていない
+            const id = `swapback:${node.id}`;
+            g.node(id, { kind: 'dex', addr: it.addr, label: `スワップで ${contractSkipped.back} に交換（このアドレスに戻り、その後は未移動）`, depth: it.depth + 1 });
+            g.edge(node.id, id, cv, { swapped: true });
+            log('hit', `${short(it.addr)} で ${contractSkipped.back} にスワップ（${contractSkipped.c.label || 'DEX'}）。交換後の資金はこのアドレスに戻り、その後は動いていません（約$${fmtUsd(cv)}）`);
+          } else {
+            const id = `contract:${lower(contractSkipped.obj.hash)}`;
+            g.node(id, { kind: 'contract', addr: contractSkipped.obj.hash, label: contractSkipped.c.label || 'コントラクト（DeFi・スワップ等）', depth: it.depth + 1 });
+            g.edge(node.id, id, cv, {});
+            log('info', `${short(it.addr)} からコントラクトへ（約$${fmtUsd(cv)}・${contractSkipped.c.label || 'DeFi/スワップ等'}）`);
+          }
           remaining -= cv;
-          log('info', `${short(it.addr)} からコントラクトへ（約$${fmtUsd(cv)}・${contractSkipped.c.label || 'DeFi/スワップ等'}）`);
         }
         if (remaining >= minBranch) {
           const id = `rest:${node.id}`;
@@ -1645,6 +1666,114 @@
     return finish(g, { total, unit: 'usd', steps, calls: src.f.calls, stopReason, pauseMessage, state, startId, sourceId });
   }
 
+
+  /* =========================================================
+   *  トランザクションIDだけから送金先を読む
+   *  Ethereum（0x＋64桁）はそのまま。64桁の英数字は Bitcoin・Tron・XRP で同じ形なので、
+   *  選択中のチェーン → ほかのチェーンの順に探す。
+   *  返す候補：{ addr, sym, amt, usd, label, change(おつりの可能性), note }
+   * ========================================================= */
+  const RECIP = {
+    async eth(f, opt, txid) {
+      const src = new EvmSource(f, opt);
+      const tx = await src.get(`/transactions/${txid}`);
+      if (!tx || !tx.hash) return null;
+      const rate = await src.price();
+      const from = tx.from?.hash || '';
+      const map = new Map();
+      const add = (obj, sym, amt, usd) => {
+        if (!obj?.hash || lower(obj.hash) === lower(from) || NULL_ADDRS.has(lower(obj.hash)) || !(usd > 0 || amt > 0)) return;
+        const k = lower(obj.hash);
+        const c = map.get(k) || { addr: obj.hash, label: evmClassify(obj).label || '', isContract: !!obj.is_contract, assets: {}, usd: 0 };
+        c.assets[sym] = (c.assets[sym] || 0) + amt;
+        c.usd += usd;
+        map.set(k, c);
+      };
+      if (tx.status !== 'error' && BigInt(tx.value || '0') > 0n) { const amt = toNum(tx.value, 18); add(tx.to, 'ETH', amt, amt * rate); }
+      const tt = await src.get(`/transactions/${txid}/token-transfers`, { type: 'ERC-20' });
+      for (const t of tt?.items || []) {
+        const r = src.tokenRate(t.token);
+        if (!(r > 0)) continue;   // 価格のないトークン・偽トークンは候補にしない
+        const amt = toNum(t.total?.value, Number(t.total?.decimals ?? t.token?.decimals ?? 18));
+        add(t.to, t.token?.symbol || '?', amt, amt * r);
+      }
+      let cands = [...map.values()];
+      if (cands.some((c) => !c.isContract)) cands = cands.filter((c) => !c.isContract);   // ルーター等のコントラクトは除く
+      return { from, time: Date.parse(tx.timestamp) || null, candidates: cands.sort((a, b) => b.usd - a.usd) };
+    },
+    async trx(f, opt, txid) {
+      const src = new TronSource(f, opt);
+      const id = txid.toLowerCase();
+      const tx = await src.post('/wallet/gettransactionbyid', { value: id });
+      if (!tx?.raw_data) return null;
+      const info = await src.post('/wallet/gettransactioninfobyid', { value: id });
+      const rate = await src.price();
+      const c = tx.raw_data.contract?.[0];
+      const v = c?.parameter?.value || {};
+      const from = tronAddr(v.owner_address);
+      const map = new Map();
+      const add = (addr, sym, amt, usd) => {
+        if (!addr || addr === from) return;
+        const x = map.get(addr) || { addr, label: KNOWN_TRON[addr] || '', assets: {}, usd: 0 };
+        x.assets[sym] = (x.assets[sym] || 0) + amt;
+        x.usd += usd;
+        map.set(addr, x);
+      };
+      if (c?.type === 'TransferContract') { const amt = Number(v.amount) / 1e6; add(tronAddr(v.to_address), 'TRX', amt, amt * rate); }
+      for (const t of TronSource.transfers(info)) add(t.to, t.sym, t.amt, t.amt);
+      return { from, time: info?.blockTimeStamp || tx.raw_data.timestamp || null, candidates: [...map.values()].sort((a, b) => b.usd - a.usd) };
+    },
+    async xrp(f, opt, txid) {
+      const src = new XrpSource(f, opt);
+      const r = await src.rpc('tx', { transaction: txid.toUpperCase(), binary: false });
+      if (!r) return null;
+      const tx = r.tx_json || r;
+      const meta = r.meta || r.metaData;
+      if (tx.TransactionType !== 'Payment' || !tx.Destination) return { from: tx.Account, candidates: [] };
+      await src.loadNames();
+      const d = meta?.delivered_amount ?? meta?.DeliveredAmount;
+      const isXrp = typeof d === 'string';
+      const amt = isXrp ? Number(d) / 1e6 : Number(d?.value || 0);
+      return { from: tx.Account, time: ((tx.date ?? r.date ?? 0) + 946684800) * 1000, candidates: [{ addr: tx.Destination, label: src.classify(tx.Destination).label, assets: { [isXrp ? 'XRP' : xrpCurrency(d?.currency)]: amt }, usd: 0, note: tx.DestinationTag != null ? `宛先タグ ${tx.DestinationTag}` : '' }] };
+    },
+    async btc(f, opt, txid) {
+      const src = new BtcSource(f, opt);
+      const t = await src.tx(txid.toLowerCase());
+      if (!t) return null;
+      const usd = await src.price();
+      const ins = new Set(t.vin.map((v) => v.addr).filter(Boolean));
+      const cands = t.vout.filter((o) => o.addr && o.value > 0).map((o) => {
+        const btc = o.value / 1e8;
+        const change = ins.has(o.addr);
+        const round = !change && (o.value % 100000 === 0);   // 0.001 BTC 単位のきりのいい金額
+        return { addr: o.addr, assets: { BTC: btc }, usd: btc * usd, change, note: change ? 'おつり（送り主のアドレスへ戻る）' : round ? 'きりのいい金額（送金先の可能性が高め）' : '' };
+      });
+      return { from: [...ins][0] || '', time: t.time, candidates: cands.sort((a, b) => (a.change - b.change) || (b.note.startsWith('きり') - a.note.startsWith('きり')) || b.usd - a.usd) };
+    },
+  };
+  async function recipients({ asset, txid, fetcher, onLog }) {
+    const f = fetcher || new Fetcher(onLog);
+    const opt = { ...DEFAULTS };
+    txid = String(txid || '').trim();
+    const isEvm = /^0x[0-9a-fA-F]{64}$/.test(txid);
+    if (!isEvm && !/^[0-9a-fA-F]{64}$/.test(txid)) throw new TraceError('トランザクションIDの形が正しくありません（0x で始まる66文字、または64文字の英数字）');
+    const order = isEvm ? ['eth'] : [...new Set([asset, 'btc', 'trx', 'xrp'].filter((a) => ['btc', 'trx', 'xrp'].includes(a)))];
+    for (const chain of order) {
+      let r = null;
+      try { r = await RECIP[chain](f, opt, txid); } catch (e) {
+        if (e instanceof TraceAbort || e instanceof TracePause) throw e;
+        r = null;   // そのチェーンには無い（形の違う ID 等）
+      }
+      if (r) {
+        if (!r.candidates.length) throw new TraceError(`この取引（${chain === 'eth' ? 'Ethereum' : chain === 'btc' ? 'Bitcoin' : chain === 'trx' ? 'Tron' : 'XRP'}）からは、追跡できる送金先が読み取れませんでした（価格の分からないトークンのみ・送金以外の取引など）。送金先アドレスを入力してください`);
+        return { asset: chain, calls: f.calls, ...r };
+      }
+    }
+    throw new TraceError(isEvm
+      ? 'このトランザクションは Ethereum 上に見つかりませんでした。BNB Chain（BSC）・Base・Polygon など、別のチェーンの取引の可能性があります（このサイトは Ethereum 本体のみ対応）'
+      : 'このトランザクションは Bitcoin・Tron・XRP のどれにも見つかりませんでした。IDを確認してください', { notFound: isEvm });
+  }
+
   /* =========================================================
    *  集計
    * ========================================================= */
@@ -1741,6 +1870,6 @@
   }
 
   // 追跡の仕組みを変えたら上げる（過去ログの結果は、同じ版のものだけ再現に使う）
-  const VERSION = '2026-12-08-bridge';
-  global.PlusEngine = { VERSION, trace, tronAddr, Fetcher, TraceError, TraceAbort, TracePause, evmClassify, xrpCurrency, kindName, DEFAULTS, KNOWN_BTC, short };
+  const VERSION = '2026-12-15-swapback';
+  global.PlusEngine = { VERSION, trace, recipients, tronAddr, Fetcher, TraceError, TraceAbort, TracePause, evmClassify, xrpCurrency, kindName, DEFAULTS, KNOWN_BTC, short };
 })(typeof window !== 'undefined' ? window : globalThis);

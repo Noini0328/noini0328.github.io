@@ -665,7 +665,8 @@ function finalTitle(result) {
 function ratioText(h) {
   if (!(h.ratio > 0)) return '';
   const pct = Math.round(h.ratio * 100);
-  if (pct > 100) return `${pct}%が移動（合流分を含む）`;
+  if (pct > 110) return `全額が移動（受け取った額の約${h.ratio.toFixed(1)}倍を、ほかの資金と合わせて）`;
+  if (pct > 100) return '全額が移動（合流分を含む）';
   return `${pct}%が移動`;
 }
 
@@ -1046,6 +1047,58 @@ async function lookupPast(assetKey, addr, txid) {
   return null;
 }
 
+
+/* =========================================================
+ *  トランザクションIDだけで始める：送金先を取引から読み取る
+ *  0x＋64桁 → Ethereum、64桁の英数字 → Bitcoin
+ * ========================================================= */
+async function recipientsFromTx(txid) {
+  txid = txid.trim();
+  if (/^0x[0-9a-fA-F]{64}$/.test(txid)) {
+    const a = ASSETS.eth;
+    const tx = await apiGet(a, `/transactions/${txid}`);
+    if (!tx || !tx.hash) {
+      const e = new UserError('このトランザクションは Ethereum 上に見つかりませんでした。BNB Chain（BSC）・Base・Polygon・Arbitrum など、別のチェーンの取引かもしれません（このサイトは Ethereum 本体と Bitcoin のみ対応）。');
+      e.notFoundTx = txid;
+      throw e;
+    }
+    const rate = await nativeUsd(a);
+    const from = tx.from?.hash || '';
+    const map = new Map();
+    const add = (obj, sym, amt, usd) => {
+      if (!obj?.hash || sameAddr(obj.hash, from) || !(usd > 0)) return;
+      const k = obj.hash.toLowerCase();
+      const c = map.get(k) || { addr: obj.hash, label: evmLabel(obj).label || '', isContract: !!obj.is_contract, text: [], usd: 0 };
+      c.text.push(`${fmtNum(amt)} ${sym}`);
+      c.usd += usd;
+      map.set(k, c);
+    };
+    if (tx.status !== 'error' && BigInt(tx.value || '0') > 0n) { const amt = toNum(tx.value, 18); add(tx.to, 'ETH', amt, amt * rate); }
+    const tt = await apiGet(a, `/transactions/${txid}/token-transfers?${qs({ type: 'ERC-20' })}`);
+    for (const t of tt?.items || []) {
+      const r = tokenUsdRate(t.token);
+      if (!(r > 0)) continue;   // 価格のないトークン・偽トークンは候補にしない
+      const amt = toNum(t.total?.value, Number(t.total?.decimals ?? t.token?.decimals ?? 18));
+      add(t.to, t.token?.symbol || '?', amt, amt * r);
+    }
+    let cands = [...map.values()];
+    if (cands.some((c) => !c.isContract)) cands = cands.filter((c) => !c.isContract);
+    return { assetKey: 'eth', candidates: cands.sort((x, y) => y.usd - x.usd) };
+  }
+  if (/^[0-9a-fA-F]{64}$/.test(txid)) {
+    const t = await mempoolAdapter.getTx(ASSETS.btc, txid.toLowerCase());
+    if (!t) throw new UserError('このトランザクションは Bitcoin 上に見つかりませんでした。IDを確認してください（このサイトは Ethereum 本体と Bitcoin のみ対応）。');
+    const ins = new Set(t.ins);
+    const cands = t.outs.filter((o) => o.addr && o.value > 0).map((o) => {
+      const change = ins.has(o.addr);
+      const round = !change && o.value % 100000 === 0;
+      return { addr: o.addr, label: '', text: [`${fmtNum(o.value / 1e8)} BTC`], usd: o.value, change, note: change ? 'おつり（送り主のアドレスへ戻る）' : round ? 'きりのいい金額（送金先の可能性が高め）' : '' };
+    });
+    return { assetKey: 'btc', candidates: cands.sort((x, y) => (x.change - y.change) || (y.note.startsWith('きり') - x.note.startsWith('きり')) || y.usd - x.usd) };
+  }
+  throw new UserError('トランザクションIDの形が正しくありません（Ethereum は 0x で始まる66文字、Bitcoin は64文字の英数字）。');
+}
+
 function init() {
   const sel = $('asset');
   for (const [key, a] of Object.entries(ASSETS)) {
@@ -1057,7 +1110,9 @@ function init() {
 
   let current = null;
   let guideCtx = null;
-  let forceFresh = false;   // 「最新の状態で調べ直す」：過去ログ・30分キャッシュを使わずに調べる
+  let forceFresh = false;
+  let pickList = null;      // トランザクションIDから読み取った送金先の候補
+  let pickedNote = '';      // 候補から選んだときの注記   // 「最新の状態で調べ直す」：過去ログ・30分キャッシュを使わずに調べる
 
   let cooldownTimer = null;
   const goLabel = $('go').textContent;
@@ -1095,10 +1150,10 @@ function init() {
       `<strong>${esc(verdictText(result))}</strong>${noteHtml}<div class="check">${checkLink(CHECK_TEXT)}</div>`);
     draw($('canvas'), a, result, when);
     $('hops').innerHTML = result.hops.map((h, i) => `
-      <li>STEP ${i + 1}: <a href="${esc(oklinkAddr(a, h.from))}" target="_blank" rel="noopener">${esc(shortHash(h.from))}</a>
-      → <a href="${esc(oklinkAddr(a, h.to))}" target="_blank" rel="noopener">${esc(shortHash(h.to))}</a>
+      <li>STEP ${i + 1}: ${XLink.html('address', a.oklink, h.from, shortHash(h.from))}
+      → ${XLink.html('address', a.oklink, h.to, shortHash(h.to))}
       （${esc(h.amountText)} ${esc(fmtUsd(h.usd || 0))}）${h.ratio ? `<strong class="ratio">${esc(ratioText(h))}</strong>` : ''}${esc(hopDetail(h))}
-      <a href="${esc(oklinkTx(a, h.txid))}" target="_blank" rel="noopener">OKLinkで見る</a></li>`).join('');
+      ${XLink.html('tx', a.oklink, h.txid, 'OKLinkで見る')}</li>`).join('');
     $('result').hidden = false;
   }
 
@@ -1150,6 +1205,46 @@ function init() {
   $('form').addEventListener('submit', async (e) => {
     e.preventDefault();
     if ($('go').disabled) return;
+    // 送金先が空欄：トランザクションIDから読み取る（候補が複数なら選んでもらう）
+    let fromTxNote = pickedNote;
+    pickedNote = '';
+    if (!$('address').value.trim()) {
+      if (!$('txid').value.trim()) return;
+      $('go').disabled = true;
+      $('result').hidden = true;
+      $('after').hidden = true;
+      showStatus('', 'トランザクションIDから送金先を読み取っています…');
+      let res;
+      try {
+        res = await recipientsFromTx($('txid').value);
+      } catch (err) {
+        console.error(err);
+        let html = esc(err instanceof UserError ? err.message : '送金先を読み取れませんでした。送金先アドレスを入力してください。');
+        if (err?.notFoundTx) {
+          const t = encodeURIComponent(err.notFoundTx);
+          html += `<br><small>どのチェーンか確認：<a href="https://bscscan.com/tx/${t}" target="_blank" rel="noopener">BscScan（BNB Chain）で開く</a> ／ <a href="https://blockscout.com/" target="_blank" rel="noopener">Blockscout のマルチチェーン検索（IDを貼り付け）</a></small>`;
+        }
+        showStatus('error', html);
+        return;
+      } finally {
+        $('go').disabled = false;
+      }
+      const main = res.candidates.filter((c) => !c.change);
+      if (!res.candidates.length) { showStatus('error', 'この取引からは、追跡できる送金先が読み取れませんでした（価格の分からないトークンのみ等）。送金先アドレスを入力してください。'); return; }
+      if (main.length === 1) {
+        $('asset').value = res.assetKey;
+        $('address').value = main[0].addr;
+        fromTxNote = `※ 送金先 ${main[0].addr} をトランザクションから読み取りました`;
+      } else {
+        pickList = res;
+        showStatus('', `<strong>${res.assetKey === 'btc' ? 'Bitcoin' : 'Ethereum'} の取引に、送金先の候補が ${res.candidates.length} つあります。追跡したい送金先を選んでください。</strong>`
+          + `${res.assetKey === 'btc' ? '<br><small>Bitcoin では、本当の送金先と、送り主へ戻る「おつり」が並ぶのがふつうです。きりのいい金額の方が送金先であることが多いです。</small>' : ''}`
+          + `<ul class="pick-list">${res.candidates.map((c, i) => `<li class="${c.change ? 'change' : ''}"><span class="addr">${esc(c.addr)}${c.label ? `<br><small>${esc(c.label)}</small>` : ''}</span>`
+            + `<span class="amt">${esc(c.text.join(' ＋ '))}${res.assetKey === 'eth' && c.usd > 0 ? ` ≈ $${Math.round(c.usd).toLocaleString('en-US')}` : ''}</span>`
+            + `${c.note ? `<span class="note">${esc(c.note)}</span>` : ''}<button type="button" data-pick="${i}">これを追跡</button></li>`).join('')}</ul>`);
+        return;
+      }
+    }
     // アドレスの形から暗号資産を判定し、選択と違えば自動で切り替える（Ethereum を選んだまま bc1… を入れた等）
     const rawAddr = $('address').value.trim();
     const detected = /^0x[0-9a-fA-F]{40}$/.test(rawAddr) ? 'eth'
@@ -1202,7 +1297,7 @@ function init() {
         cacheSet(key, result);
       }
       const exportObj = buildExport(assetKey, addr, txid, result);
-      const note = [switchedNote, cached ? `※ ${fmtTime(cached.savedAt)} に調べた結果を表示しています（30分間は再利用します）` : ''].filter(Boolean).join(' ／ ');
+      const note = [fromTxNote, switchedNote, cached ? `※ ${fmtTime(cached.savedAt)} に調べた結果を表示しています（30分間は再利用します）` : ''].filter(Boolean).join(' ／ ');
       renderResult(assetKey, addr, txid, result, note, Date.now(), exportObj);
       sendLog(logPayload(assetKey, addr, txid, result, exportObj)).then((t) => {
         if (t && current && current.exportObj === exportObj) current.logTime = t;
@@ -1229,6 +1324,16 @@ function init() {
   // 若葉マーク → ポップアップ
   $('status').addEventListener('click', (e) => {
     if (e.target.closest('[data-open-guide]')) openGuide(guideCtx);
+    const pk = e.target.closest('button[data-pick]');
+    if (pk && pickList && !$('go').disabled) {
+      const c = pickList.candidates[Number(pk.dataset.pick)];
+      $('asset').value = pickList.assetKey;
+      $('address').value = c.addr;
+      pickedNote = `※ 送金先 ${c.addr} をトランザクションの候補から選びました`;
+      pickList = null;
+      $('form').requestSubmit();
+      return;
+    }
     if (e.target.closest('[data-refresh]')) {
       e.preventDefault();
       if ($('go').disabled) return;

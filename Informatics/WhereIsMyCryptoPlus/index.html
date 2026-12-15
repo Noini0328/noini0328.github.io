@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>俺の暗号資産、どこ行った？ Plus — Where is my crypto.</title>
   <meta name="description" content="送金先アドレスとトランザクションIDから、分岐・合流・ミキシングを含む資金の流れを最大50ステップ追跡して図にする">
-  <link rel="stylesheet" href="style.css?v=20261208d">
+  <link rel="stylesheet" href="style.css?v=20261215d">
 </head>
 <body>
   <header class="hero">
@@ -38,14 +38,15 @@
           暗号資産
           <select id="asset">
             <option value="eth">Ethereum（ETH・ERC-20）</option>
+            <option value="usdt">テザー（USDT：Ethereum・Tron）</option>
             <option value="btc">Bitcoin（BTC）</option>
             <option value="trx">Tron（TRX・USDT TRC-20）</option>
             <option value="xrp">XRP（リップル）</option>
           </select>
         </label>
         <label class="w-grow">
-          送金先アドレス
-          <input id="address" type="text" placeholder="0x... / bc1q... / T... / r..." required spellcheck="false">
+          送金先アドレス <small class="opt">（空欄可：トランザクションIDから読み取ります）</small>
+          <input id="address" type="text" placeholder="0x... / bc1q... / T... / r...（空欄なら自動）" spellcheck="false">
         </label>
       </div>
       <label>
@@ -74,6 +75,7 @@
       <ol id="log"></ol>
     </section>
 
+    <section id="pick" class="pick" hidden></section>
     <section id="error" class="error" hidden></section>
 
     <section id="result" hidden>
@@ -112,7 +114,7 @@
       <details class="nodes-wrap">
         <summary>アドレス一覧（<span id="node-count">0</span>件）</summary>
         <table id="nodes" class="nodes">
-          <thead><tr><th>種別</th><th>アドレス／名前</th><th class="num">流入額</th><th>リンク</th></tr></thead>
+          <thead><tr><th>種別</th><th>アドレス／名前</th><th class="num">流入額</th><th>リンク <small>（クリックで OKLink・右クリックでほかのサイト）</small></th></tr></thead>
           <tbody></tbody>
         </table>
       </details>
@@ -229,8 +231,9 @@ SOFTWARE.
     <p class="copyright">© 2026 Sakai@Kanagawa — Released under the MIT License ｜ <a href="#" id="open-libs">使用ライブラリ</a></p>
   </footer>
 
-  <script src="engine.js?v=20261208d"></script>
-  <script src="info.js?v=20261208d"></script>
-  <script src="app.js?v=20261208d"></script>
+  <script src="engine.js?v=20261215d"></script>
+  <script src="info.js?v=20261215d"></script>
+  <script src="xlink.js?v=20261215d"></script>
+  <script src="app.js?v=20261215d"></script>
 </body>
 </html>

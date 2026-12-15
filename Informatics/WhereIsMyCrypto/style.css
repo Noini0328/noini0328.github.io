@@ -226,3 +226,21 @@ button.secondary { background: var(--bg); color: var(--text); border: 1px solid 
 /* フォーム下の操作（以前に追跡した結果を再現） */
 .sub-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
 .sub-actions .file-btn { padding: 8px 14px; font-weight: 600; font-size: 13px; }
+
+/* トランザクションIDから送金先を選ぶ */
+label small.opt { font-weight: 400; opacity: 0.7; font-size: 12px; }
+.pick-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.pick-list li { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 8px 10px; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; font-size: 13px; }
+.pick-list li.change { opacity: 0.6; }
+.pick-list .addr { font-family: ui-monospace, Menlo, Consolas, monospace; word-break: break-all; flex: 1 1 260px; }
+.pick-list .amt { font-weight: 700; }
+.pick-list .note { opacity: 0.75; font-size: 12px; }
+.pick-list button { margin-left: auto; width: auto; padding: 6px 12px; font-size: 13px; }
+
+/* リンクの右クリックメニュー（ほかのエクスプローラーで開く） */
+.xl-menu { position: absolute; z-index: 9999; min-width: 220px; padding: 6px; background: #161c2a; border: 1px solid rgba(255,255,255,0.16); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.45); font-size: 13px; }
+.xl-menu .xl-head { padding: 6px 10px 8px; color: #8b95a8; font-size: 11.5px; font-family: ui-monospace, Menlo, Consolas, monospace; border-bottom: 1px solid rgba(255,255,255,0.08); margin-bottom: 4px; }
+.xl-menu a, .xl-menu button { display: block; width: 100%; text-align: left; padding: 8px 10px; border-radius: 6px; color: #e8ecf3; text-decoration: none; background: none; border: 0; font: inherit; cursor: pointer; }
+.xl-menu a:hover, .xl-menu button:hover { background: rgba(255,255,255,0.08); }
+.xl-menu a span { color: #8b95a8; font-size: 11.5px; margin-left: 4px; }
+.xl-hint { font-size: 12px; opacity: 0.7; margin: 8px 0 4px; }

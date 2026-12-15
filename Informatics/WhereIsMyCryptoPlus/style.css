@@ -228,3 +228,24 @@ button.linkish { background: none; border: 0; padding: 0 0 0 6px; color: var(--a
 .bridges .hop-lead { color: var(--muted); font-size: 13px; line-height: 1.7; margin: 0 0 12px; }
 .bridge-view { overflow-x: auto; margin-top: 10px; border-radius: 8px; }
 .bridge-view svg { display: block; max-width: 100%; height: auto; }
+
+/* トランザクションIDから送金先を選ぶ */
+label small.opt { font-weight: 400; color: var(--muted); font-size: 12px; }
+.pick { margin-top: 14px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; }
+.pick p { margin: 0 0 10px; font-size: 13px; color: var(--muted); line-height: 1.7; }
+.pick ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.pick li { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.pick li.change { opacity: 0.6; }
+.pick .addr { font-family: var(--mono); word-break: break-all; flex: 1 1 260px; }
+.pick .amt { font-weight: 700; }
+.pick .note { color: var(--muted); font-size: 12px; }
+.pick button { margin-left: auto; }
+
+/* リンクの右クリックメニュー（ほかのエクスプローラーで開く） */
+.xl-menu { position: absolute; z-index: 9999; min-width: 220px; padding: 6px; background: #161c2a; border: 1px solid rgba(255,255,255,0.16); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.45); font-size: 13px; }
+.xl-menu .xl-head { padding: 6px 10px 8px; color: #8b95a8; font-size: 11.5px; font-family: ui-monospace, Menlo, Consolas, monospace; border-bottom: 1px solid rgba(255,255,255,0.08); margin-bottom: 4px; }
+.xl-menu a, .xl-menu button { display: block; width: 100%; text-align: left; padding: 8px 10px; border-radius: 6px; color: #e8ecf3; text-decoration: none; background: none; border: 0; font: inherit; cursor: pointer; }
+.xl-menu a:hover, .xl-menu button:hover { background: rgba(255,255,255,0.08); }
+.xl-menu a span { color: #8b95a8; font-size: 11.5px; margin-left: 4px; }
+td.links a.xl { display: inline-block; margin: 1px 0; }
+th small { font-weight: 400; opacity: 0.7; }
