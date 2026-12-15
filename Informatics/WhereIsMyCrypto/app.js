@@ -134,8 +134,9 @@ function toNum(raw, decimals) {
   return Number(raw || 0) / 10 ** decimals;
 }
 
+// 量は OKLink 等と見比べられるよう、小数第8位まで（USDT は6桁・BTC は8桁なのでそのまま一致する）
 function fmtNum(v) {
-  return v.toLocaleString('en-US', { maximumFractionDigits: v >= 1000 ? 2 : v >= 1 ? 4 : 8 });
+  return v.toLocaleString('en-US', { maximumFractionDigits: 8 });
 }
 
 function fmtUsd(v) {
@@ -1149,11 +1150,17 @@ function init() {
     showStatus(result.status === 'hub' ? 'hub' : 'ok',
       `<strong>${esc(verdictText(result))}</strong>${noteHtml}<div class="check">${checkLink(CHECK_TEXT)}</div>`);
     draw($('canvas'), a, result, when);
-    $('hops').innerHTML = result.hops.map((h, i) => `
+    // 各STEP：送金額と送金のリンク。2つ目以降は「前のSTEPで受け取った送金」と見比べられるように並べる
+    $('hops').innerHTML = result.hops.map((h, i) => {
+      const prev = result.hops[i - 1];
+      return `
       <li>STEP ${i + 1}: ${XLink.html('address', a.oklink, h.from, shortHash(h.from))}
       → ${XLink.html('address', a.oklink, h.to, shortHash(h.to))}
-      （${esc(h.amountText)} ${esc(fmtUsd(h.usd || 0))}）${h.ratio ? `<strong class="ratio">${esc(ratioText(h))}</strong>` : ''}${esc(hopDetail(h))}
-      ${XLink.html('tx', a.oklink, h.txid, 'OKLinkで見る')}</li>`).join('');
+      ${h.ratio ? `<strong class="ratio">${esc(ratioText(h))}</strong>` : ''}${esc(hopDetail(h))}
+      <div class="hop-amt">送金額 <b>${esc(h.amountText)}</b> ${esc(fmtUsd(h.usd || 0))}　${XLink.html('tx', a.oklink, h.txid, 'この送金を見る')}${h.count > 1 ? `<small>（${h.count}件のうち1件目）</small>` : ''}</div>
+      ${prev ? `<div class="hop-cmp">見比べ方：STEP ${i} で受け取った <b>${esc(prev.amountText)}</b>（${XLink.html('tx', a.oklink, prev.txid, '受け取った送金')}）→ この送金で出ていった <b>${esc(h.amountText)}</b></div>` : ''}
+      </li>`;
+    }).join('');
     $('result').hidden = false;
   }
 

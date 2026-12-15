@@ -696,7 +696,7 @@
         const c = evmClassify(fl.toObj);
         if (fl.toObj.is_contract && !STOP_KINDS.includes(c.kind)) {
           // スワップ・DeFi 等のコントラクト呼び出し：お金はアドレスに残る（別トークンで戻る）とみなす
-          if (fl.value > contractSkipped.value) contractSkipped = { value: fl.value, obj: fl.toObj, c, total: contractSkipped.total, back: contractSkipped.back };
+          if (fl.value > contractSkipped.value) contractSkipped = { value: fl.value, obj: fl.toObj, c, total: contractSkipped.total, back: contractSkipped.back, fl };
           if (fl.swapBack) contractSkipped.back = contractSkipped.back || fl.swapBack;
           contractSkipped.total = (contractSkipped.total || 0) + fl.value;
           continue;
@@ -766,12 +766,12 @@
             // スワップして、結果（ETH 等）がこのアドレスに戻った。その後このアドレスから出ていっていない
             const id = `swapback:${node.id}`;
             g.node(id, { kind: 'dex', addr: it.addr, label: `スワップで ${contractSkipped.back} に交換（このアドレスに戻り、その後は未移動）`, depth: it.depth + 1 });
-            g.edge(node.id, id, cv, { swapped: true });
+            g.edge(node.id, id, cv, { swapped: true, txid: contractSkipped.fl?.txid, time: contractSkipped.fl?.time, assets: contractSkipped.fl ? { [contractSkipped.fl.sym]: contractSkipped.fl.amt } : {} });
             log('hit', `${short(it.addr)} で ${contractSkipped.back} にスワップ（${contractSkipped.c.label || 'DEX'}）。交換後の資金はこのアドレスに戻り、その後は動いていません（約$${fmtUsd(cv)}）`);
           } else {
             const id = `contract:${lower(contractSkipped.obj.hash)}`;
             g.node(id, { kind: 'contract', addr: contractSkipped.obj.hash, label: contractSkipped.c.label || 'コントラクト（DeFi・スワップ等）', depth: it.depth + 1 });
-            g.edge(node.id, id, cv, {});
+            g.edge(node.id, id, cv, { txid: contractSkipped.fl?.txid, time: contractSkipped.fl?.time, assets: contractSkipped.fl ? { [contractSkipped.fl.sym]: contractSkipped.fl.amt } : {} });
             log('info', `${short(it.addr)} からコントラクトへ（約$${fmtUsd(cv)}・${contractSkipped.c.label || 'DeFi/スワップ等'}）`);
           }
           remaining -= cv;
@@ -1870,6 +1870,6 @@
   }
 
   // 追跡の仕組みを変えたら上げる（過去ログの結果は、同じ版のものだけ再現に使う）
-  const VERSION = '2026-12-15-swapback';
+  const VERSION = '2026-12-15-amounts';
   global.PlusEngine = { VERSION, trace, recipients, tronAddr, Fetcher, TraceError, TraceAbort, TracePause, evmClassify, xrpCurrency, kindName, DEFAULTS, KNOWN_BTC, short };
 })(typeof window !== 'undefined' ? window : globalThis);

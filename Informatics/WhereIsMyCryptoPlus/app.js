@@ -37,6 +37,20 @@
     return `${btc.toLocaleString('en-US', { maximumFractionDigits: btc >= 1 ? 3 : 5 })} BTC`;
   }
   const pct = (r, v) => (v / r.total) * 100;
+  // トークン・通貨の量（OKLink 等で見比べられるように）。short は図用の短い表示
+  function fmtAmt(x, short) {
+    const a = Math.abs(x);
+    const d = short ? (a >= 1000 ? 2 : a >= 1 ? 4 : 6) : 8;
+    return Number(x).toLocaleString('en-US', { maximumFractionDigits: d });
+  }
+  function edgeAmounts(r, e) {
+    const list = Object.entries(e.assets || {}).filter(([, v]) => v > 0);
+    if (list.length) return list.sort((a, b) => b[1] - a[1]);
+    if (r.unit === 'btc') return [['BTC', e.value / 1e8]];
+    if (r.unit === 'xrp') return [['XRP', e.value / 1e6]];
+    return [];
+  }
+  const amountText = (r, e, short) => edgeAmounts(r, e).slice(0, short ? 2 : 4).map(([k, v]) => `${fmtAmt(v, short)} ${k}`).join(' ＋ ');
   // 日時はどの国のブラウザで見ても日本時間（JST）で表示する
   function jst(ms, opt = {}) {
     if (!ms) return '';
@@ -251,15 +265,17 @@
       const tt = 0.62, ty = 3 * tt * tt - 2 * tt * tt * tt;
       const mx = x2 > x1 ? x1 + (x2 - x1) * tt : (x1 + x2) / 2;
       const my = x2 > x1 ? y1 + (y2 - y1) * ty : (y1 + y2) / 2 + NH / 2;
-      const lw = Math.max(lbl.length * 7 + 10, when.length ? 104 : 0);
-      const lh = 17 + when.length * 13;
+      const amt = amountText(r, e, true);
+      const lines2 = [...(amt ? [amt] : []), ...when];
+      const lw = Math.max(lbl.length * 7 + 10, when.length ? 104 : 0, amt.length * 6.2 + 10);
+      const lh = 17 + lines2.length * 13;
       // ラベルをクリック：その送金（トランザクション）を OKLink で（右クリックでほかのサイト）
       const txc = txChain(input, e, view.nodes);
       const txa = txc ? XLink.svgAttrs('tx', txc, edgeTx(e)) : '';
       if (txa) parts.push(`<a ${txa}>`);
       parts.push(`<rect x="${mx - lw / 2}" y="${my - 9}" width="${lw}" height="${lh}" rx="4" fill="${COLORS.bg}" opacity="0.9"/>`);
       parts.push(`<text x="${mx}" y="${my + 4}" font-size="11" text-anchor="middle" fill="${isMain ? COLORS.accent : COLORS.muted}">${esc(lbl)}</text>`);
-      when.forEach((t, k) => parts.push(`<text x="${mx}" y="${my + 17 + k * 13}" font-size="10" text-anchor="middle" fill="${COLORS.muted}">${esc(t)}</text>`));
+      lines2.forEach((t, k) => parts.push(`<text x="${mx}" y="${my + 17 + k * 13}" font-size="10" text-anchor="middle" fill="${k === 0 && amt ? COLORS.text : COLORS.muted}">${esc(t)}</text>`));
       if (txa) parts.push('</a>');
     }
 
@@ -426,9 +442,21 @@
     $('node-count').textContent = list.length;
     $('nodes').querySelector('tbody').innerHTML = list.map((n) => `<tr><td>${esc(nodeTitle(n))}</td>`
       + `<td class="addr">${esc(n.addr)}${n.note ? `<br><small>${esc(n.note)}</small>` : ''}</td>`
-      + `<td class="num">${esc(fmtValueShort(r, n.inValue))}<br><small>${fmtPct(pct(r, n.inValue))}</small></td>`
+      + `<td class="num">${esc(fmtValueShort(r, n.inValue))}<br><small>${fmtPct(pct(r, n.inValue))}</small>${(() => { const sum = {}; for (const e of r.edges.filter((x) => x.to === n.id)) for (const [k, v] of edgeAmounts(r, e)) sum[k] = (sum[k] || 0) + v; const t = Object.entries(sum).map(([k, v]) => `${fmtAmt(v)} ${k}`).join('<br>'); return t ? `<br><small class="amt">${t}</small>` : ''; })()}</td>`
       + `<td class="links">${XLink.html('address', chainOf(input.asset, n.addr), n.addr, `アドレス（${XLink.name(chainOf(input.asset, n.addr))}）`)}`
-      + `${(() => { const e = r.edges.filter((x) => x.to === n.id && edgeTx(x)).sort((a, b) => b.value - a.value)[0]; const c = e && txChain(input, e, new Map(r.nodes.map((m) => [m.id, m]))); return c ? `<br>${XLink.html('tx', c, edgeTx(e), `受け取った送金（${XLink.name(c)}）${(e.txids || []).length > 1 ? `ほか${e.txids.length - 1}件` : ''}`)}` : ''; })()}</td></tr>`).join('');
+      + `${(() => {
+        // 受け取った送金・出ていった送金（金額つき）。2つを開いて金額を見比べれば、どれだけ移動したか確かめられる
+        const nm = new Map(r.nodes.map((m) => [m.id, m]));
+        const one = (e, head) => {
+          const c = e && txChain(input, e, nm);
+          if (!c) return '';
+          const more = (e.txids || []).length > 1 ? `（ほか${e.txids.length - 1}件）` : '';
+          return `<br><span class="txl">${head}：${XLink.html('tx', c, edgeTx(e), amountText(r, e, false) || 'トランザクション')}${more}</span>`;
+        };
+        const inE = r.edges.filter((x) => x.to === n.id && edgeTx(x)).sort((a, b) => b.value - a.value)[0];
+        const outs = r.edges.filter((x) => x.from === n.id && edgeTx(x)).sort((a, b) => b.value - a.value);
+        return one(inE, '受け取った送金') + outs.slice(0, 3).map((e) => one(e, '出ていった送金')).join('') + (outs.length > 3 ? `<br><small>出ていった送金はほか${outs.length - 3}方向</small>` : '');
+      })()}</td></tr>`).join('');
     showBridgeViews(r);
     const crossed = (r.bridges || []).filter((v) => v.match);
     if (crossed.length) {
